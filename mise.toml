@@ -1,0 +1,28 @@
+[tools]
+python = "3.11"
+uv = "0.11"
+
+[env]
+MISE_TRUSTED_CONFIG_PATHS = "{{config_root}}/envs/libero:{{config_root}}/models/random"
+_.python.venv = { path = ".venv", create = true }
+RLMESH_ENV_ADDRESS = "{{ get_env(name='RLMESH_ENV_ADDRESS', default='127.0.0.1:7447/libero') }}"
+RLMESH_MODEL_ADDRESS = "{{ get_env(name='RLMESH_MODEL_ADDRESS', default='127.0.0.1:7447/random') }}"
+
+[tasks.setup]
+run = [
+  "uv sync",
+  "mise -C envs/libero run setup",
+  "mise -C models/random run setup",
+]
+
+[tasks."up:env"]
+run = "mise -C envs/libero run serve"
+
+[tasks."up:model"]
+run = "mise -C models/random run serve"
+
+[tasks.eval]
+run = "python -m vla_shield.eval --episodes 2 --max-steps 50"
+
+[tasks.test]
+run = "pytest tests spikes"
