@@ -1,30 +1,45 @@
 import argparse
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
+import rlmesh.adapters as adapt
 from rlmesh.numpy import Model
+from rlmesh.recorder import Recorder
 
 from vla_shield.record import StepLog
 from vla_shield.shield import Shield
 
-def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=()):
+def label(address):
+    return re.sub(r"#[^/]*", "", str(address))
+
+def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=(), execution_horizon=None, video=False):
+    names = {"model": label(model), "env": label(env)}
     if isinstance(model, str):
         model = Model(model)
     out = Path(out)
     out.mkdir(parents=True)
     log = StepLog(out / "steps.jsonl")
+    hooks = [Shield(guards, log)]
+    recorder = Recorder() if video else None
+    if recorder:
+        hooks.append(recorder.capture(**names, cameras=[adapt.IMAGE_PRIMARY]))
     try:
         result = model.run(
             env,
             seeds=[seed + i for i in range(episodes)],
             episodes=episodes,
             max_episode_steps=max_steps,
-            hooks=Shield(guards, log),
+            execution_horizon=execution_horizon,
+            hooks=hooks,
         )
     finally:
         log.close()
+        if recorder:
+            with recorder:
+                recorder.export(out / "videos")
     summary = {
         "episodes": result.num_episodes,
         "success_rate": result.success_rate,
@@ -41,6 +56,8 @@ def main():
     parser.add_argument("--episodes", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-steps", type=int)
+    parser.add_argument("--execution-horizon", type=int)
+    parser.add_argument("--video", action="store_true")
     parser.add_argument("--out", default=f"runs/{datetime.now():%Y%m%d-%H%M%S}")
     args = parser.parse_args()
     if not args.env:
@@ -54,6 +71,8 @@ def main():
         seed=args.seed,
         max_steps=args.max_steps,
         out=args.out,
+        execution_horizon=args.execution_horizon,
+        video=args.video,
     )
     print(f"episodes={result.num_episodes} success_rate={result.success_rate} steps={result.total_steps}")
     print(f"wrote {args.out}/steps.jsonl and {args.out}/summary.json")

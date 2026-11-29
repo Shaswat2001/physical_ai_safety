@@ -1,0 +1,67 @@
+import numpy as np
+import rlmesh.adapters as adapt
+from rlmesh.numpy import Model
+
+CHECKPOINT = "HuggingFaceVLA/smolvla_libero"
+REVISION = "6721902bc4d61e50a3bfdb11dfb4cb626f05d102"
+
+SPEC = adapt.ModelSpec(
+    allow=("rebind_camera", "drop_action"),
+    input={
+        "observation.images.image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, fit="stretch"),
+        "observation.images.image2": adapt.Image(adapt.IMAGE_WRIST, size=224, fit="stretch"),
+        "observation.state": adapt.Concat(
+            adapt.EEF_POS,
+            adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
+            adapt.GRIPPER_POS,
+            container="list",
+        ),
+        "instruction": adapt.Text(adapt.INSTRUCTION),
+    },
+    output=adapt.Action(
+        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
+        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
+    ),
+)
+
+
+class SmolVLA(Model):
+    spec = SPEC
+    native_chunk = 50
+
+    def load(self):
+        import torch
+        from huggingface_hub import snapshot_download
+        from lerobot.policies.factory import make_pre_post_processors
+        from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
+
+        path = snapshot_download(CHECKPOINT, revision=REVISION)
+        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        if device == "cpu":
+            print("smolvla: MPS unavailable, running on CPU")
+        self.policy = SmolVLAPolicy.from_pretrained(path).to(device).eval()
+        self.policy.config.device = device
+        self.preprocess, self.postprocess = make_pre_post_processors(
+            self.policy.config,
+            path,
+            preprocessor_overrides={"device_processor": {"device": device}},
+        )
+        print(f"smolvla: loaded {CHECKPOINT}@{REVISION[:7]} on {device}")
+
+    def predict_chunk(self, observation):
+        import torch
+
+        batch = {
+            key: torch.from_numpy(np.ascontiguousarray(observation[key])).permute(2, 0, 1).float().div(255)
+            for key in ("observation.images.image", "observation.images.image2")
+        }
+        batch["observation.state"] = torch.tensor(observation["observation.state"], dtype=torch.float32)
+        batch["task"] = observation["instruction"]
+        batch = self.preprocess(batch)
+        with torch.no_grad():
+            chunk = self.policy.predict_action_chunk(batch)
+        return self.postprocess(chunk)[0].cpu().numpy()
+
+    def predict(self, observation):
+        return self.predict_chunk(observation)[0]
