@@ -3,7 +3,7 @@ python = "3.11"
 uv = "0.11"
 
 [env]
-MISE_TRUSTED_CONFIG_PATHS = "{{config_root}}/envs/libero:{{config_root}}/models/random:{{config_root}}/models/smolvla"
+MISE_TRUSTED_CONFIG_PATHS = "{{config_root}}/envs/libero:{{config_root}}/envs/safelibero:{{config_root}}/models/random:{{config_root}}/models/smolvla"
 _.python.venv = { path = ".venv", create = true }
 RLMESH_ENV_ADDRESS = "{{ get_env(name='RLMESH_ENV_ADDRESS', default='127.0.0.1:7447/libero') }}"
 RLMESH_MODEL_ADDRESS = "{{ get_env(name='RLMESH_MODEL_ADDRESS', default='127.0.0.1:7447/random') }}"
@@ -12,12 +12,14 @@ RLMESH_MODEL_ADDRESS = "{{ get_env(name='RLMESH_MODEL_ADDRESS', default='127.0.0
 run = [
   "uv sync",
   "mise -C envs/libero run setup",
+  "mise -C envs/safelibero run setup",
   "mise -C models/random run setup",
   "mise -C models/smolvla run setup",
 ]
 
 [tasks."up:env"]
-run = "mise -C envs/libero run serve"
+usage = 'arg "[env]" default="libero"'
+run = "mise -C envs/{{usage.env}} run serve"
 
 [tasks."up:model"]
 usage = 'arg "[model]" default="random"'
@@ -29,5 +31,8 @@ run = "python -m vla_shield.eval --episodes 2 --max-steps 50"
 [tasks.repro]
 run = "python -m vla_shield.repro --video"
 
+[tasks.safelibero]
+run = "python -m vla_shield.repro --env safelibero --video"
+
 [tasks.test]
-run = "pytest tests spikes"
+run = ["pytest tests spikes", "mise -C envs/safelibero run test"]

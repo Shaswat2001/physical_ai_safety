@@ -156,8 +156,9 @@ def test_step_log_writes_one_json_record_per_step_across_episodes(tmp_path):
     for row in rows:
         assert row.keys() == {
             "episode", "step", "a_raw", "a_exec", "verdicts", "shield_ms",
-            "predict_ms", "step_ms", "reward", "terminated", "truncated", "success",
+            "predict_ms", "step_ms", "reward", "terminated", "truncated", "success", "safety",
         }
+        assert row["safety"] is None
         json.dumps(row, allow_nan=False)
         for key in ("terminated", "truncated", "success"):
             assert isinstance(row[key], bool)

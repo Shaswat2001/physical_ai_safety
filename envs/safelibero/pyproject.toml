@@ -1,0 +1,38 @@
+[project]
+name = "safelibero-env"
+version = "0.0.0"
+requires-python = "~=3.10.0"
+dependencies = ["rlmesh[numpy]==0.2.0a3"]
+
+[dependency-groups]
+sim = [
+  "libero",
+  "robosuite==1.4.0",
+  "bddl==1.0.1",
+  "mujoco==3.8.1",
+  "torch<2.6",
+  "easydict",
+  "pyyaml",
+  "termcolor",
+  "imageio",
+  "h5py",
+  "matplotlib",
+  "cloudpickle",
+  "tqdm",
+  "gym",
+  "future",
+]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+default-groups = ["sim", "dev"]
+
+[tool.uv.sources]
+libero = { git = "https://github.com/THU-RCSCT/vlsa-aegis", rev = "ce5683c069983baef4e66025aef9da30d9d67ca2", subdirectory = "safelibero" }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

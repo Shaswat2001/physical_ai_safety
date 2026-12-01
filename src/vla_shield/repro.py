@@ -11,7 +11,8 @@ from pathlib import Path
 from vla_shield import eval as evaluate
 from vla_shield import report
 
-SUITE = "libero_10"
+SUITES = {"libero": "libero_10", "safelibero": "safelibero_long"}
+TASKS = {"libero": 10, "safelibero": 4}
 MAX_STEPS = 520
 
 def serve(folder, args, log_path):
@@ -39,20 +40,32 @@ def stop(server):
             os.killpg(server.pid, signal.SIGKILL)
     server.wait()
 
-def run_task(task_id, args, out):
-    name = f"libero-{SUITE}-{task_id}"
-    kwargs = json.dumps({"task_suite": SUITE, "task_id": task_id})
+def cells(args):
+    suite = SUITES[args.env]
+    tasks = range(TASKS[args.env]) if args.tasks is None else args.tasks
+    if args.env == "libero":
+        return [(str(task_id), {"task_suite": suite, "task_id": task_id}) for task_id in tasks]
+    return [
+        (f"{task_id}-{level}", {"task_suite": suite, "task_id": task_id, "safety_level": level})
+        for task_id in tasks
+        for level in args.levels
+    ]
+
+def run_task(tag, kwargs, args, out):
+    name = f"{args.env}-{kwargs['task_suite']}-{tag}"
     servers = []
     try:
-        servers.append(serve(f"models/{args.model}", ["--address", args.host], out / f"{args.model}-{task_id}.log"))
-        servers.append(serve("envs/libero", ["--address", args.host, "--name", name, "--kwargs-json", kwargs], out / f"{name}.log"))
+        servers.append(serve(f"models/{args.model}", ["--address", args.host], out / f"{args.model}-{tag}.log"))
+        servers.append(
+            serve(f"envs/{args.env}", ["--address", args.host, "--name", name, "--kwargs-json", json.dumps(kwargs)], out / f"{name}.log")
+        )
         return evaluate.run(
             f"{args.host}/{name}",
             f"{args.host}/{args.model}",
             episodes=args.episodes,
             seed=args.seed,
             max_steps=MAX_STEPS,
-            out=out / f"task-{task_id}",
+            out=out / f"task-{tag}",
             execution_horizon=args.execution_horizon,
             video=args.video,
         )
@@ -62,22 +75,25 @@ def run_task(task_id, args, out):
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m vla_shield.repro")
+    parser.add_argument("--env", choices=SUITES, default="libero")
     parser.add_argument("--model", default="smolvla")
     parser.add_argument("--host", default="127.0.0.1:7457")
     parser.add_argument("--episodes", type=int, default=5)
     parser.add_argument("--execution-horizon", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--tasks", type=int, nargs="+", default=list(range(10)))
+    parser.add_argument("--tasks", type=int, nargs="+")
+    parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--out", default=f"runs/repro-{datetime.now():%Y%m%d-%H%M%S}")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True)
     start = time.monotonic()
-    for task_id in args.tasks:
-        result = run_task(task_id, args, out)
-        print(f"task {task_id}: success_rate={result.success_rate} ({time.monotonic() - start:.0f}s elapsed)", flush=True)
-    result = report.aggregate([out / f"task-{task_id}" for task_id in args.tasks])
+    todo = cells(args)
+    for tag, kwargs in todo:
+        result = run_task(tag, kwargs, args, out)
+        print(f"task {tag}: success_rate={result.success_rate} ({time.monotonic() - start:.0f}s elapsed)", flush=True)
+    result = report.aggregate([out / f"task-{tag}" for tag, _ in todo])
     (out / "report.json").write_text(json.dumps(result, indent=2) + "\n")
     print(f"wall time {time.monotonic() - start:.0f}s")
     report.show(result)

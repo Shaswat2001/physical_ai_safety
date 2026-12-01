@@ -48,4 +48,5 @@ class Shield(RunHooks):
             "terminated": bool(event.terminated),
             "truncated": bool(event.truncated),
             "success": bool(event.info.get("is_success", False)),
+            "safety": event.info.get("safety"),
         })
