@@ -41,4 +41,4 @@ run = [
 ]
 
 [tasks.test]
-run = ["pytest tests spikes", "mise -C envs/safelibero run test"]
+run = ["pytest tests", "mise -C envs/safelibero run test"]

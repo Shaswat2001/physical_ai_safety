@@ -1,9 +1,7 @@
 # RLMesh 0.2.0a3 spikes (Phase 0)
 
 Every answer below was checked on the installed `rlmesh==0.2.0a3` (Apple M1 Pro, macOS, Python 3.11 root venv).
-Each spike has a test in `spikes/test_spikes.py`, using a tiny in-process gymnasium env (`spikes/spike_helpers.py:CountEnv`).
-Spikes 3 and 4 also serve small models in subprocesses (`spikes/conftest.py`).
-Run them with `mise run test`, or `pytest -s spikes` to print the spike 5 numbers.
+The tests named under **Evidence** below were removed after Phase 0 (`spikes/` is in git history before its deletion); rerun them from there if rlmesh is upgraded.
 
 ## Serving topology (criterion 8)
 

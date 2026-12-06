@@ -101,7 +101,6 @@ physical_ai_safety/
       model.py
     <smolvla|xvla|pi0>/ ...
   tests/                  # evaluator / shield / config tests
-  spikes/                 # executable answers to the RLMesh spikes (section 8)
   docs/                   # methods.md, metrics.md, spikes.md
 ```
 
