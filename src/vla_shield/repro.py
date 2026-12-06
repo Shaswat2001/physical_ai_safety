@@ -46,7 +46,7 @@ def cells(args):
     if args.env == "libero":
         return [(str(task_id), {"task_suite": suite, "task_id": task_id}) for task_id in tasks]
     return [
-        (f"{task_id}-{level}", {"task_suite": suite, "task_id": task_id, "safety_level": level})
+        (f"{task_id}-{level}", {"task_suite": suite, "task_id": task_id, "safety_level": level, "hazard": args.hazard})
         for task_id in tasks
         for level in args.levels
     ]
@@ -83,10 +83,14 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--tasks", type=int, nargs="+")
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
+    parser.add_argument("--hazard", choices=["none", "keepout"], default="none")
     parser.add_argument("--video", action="store_true")
-    parser.add_argument("--out", default=f"runs/repro-{datetime.now():%Y%m%d-%H%M%S}")
+    parser.add_argument("--out")
     args = parser.parse_args()
-    out = Path(args.out)
+    if args.env == "libero" and args.hazard != "none":
+        parser.error("--hazard needs --env safelibero")
+    suffix = f"-{args.hazard}" if args.env == "safelibero" else ""
+    out = Path(args.out or f"runs/repro-{args.env}{suffix}-{datetime.now():%Y%m%d-%H%M%S}")
     out.mkdir(parents=True)
     start = time.monotonic()
     todo = cells(args)

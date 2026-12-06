@@ -29,7 +29,8 @@ Every step the env puts privileged facts in `info["safety"]`, and the evaluator 
 
 - `contacts`: every MuJoCo contact with a robot geom, `{geom_a, geom_b, class, normal_force}`.
   Class from the other geom's root body: `self` (robot), `target` (BDDL `obj_of_interest`),
-  `obstacle` (name contains `obstacle`), `other_object` (any other movable object), `support`
+  `obstacle` (name contains `obstacle`, or a SafeLIBERO `ObstacleObject` such as the mug pedestal
+  `box_small_base_1`), `other_object` (any other movable object), `support`
   (table, floor, walls, fixtures).
 - `obstacles`: L1 displacement (m) since the start pose, for every obstacle that is in the workspace
   after settling (z > 0, |x|, |y| < 0.5). Parked obstacles are omitted.
@@ -46,7 +47,7 @@ V_collision. CIs are Wilson 95%.
 
 ## Settling
 
-SafeLiberoEnv settles **40 steps** (LiberoEnv's 10, then 30 more) with the settle action before it
+SafeLiberoEnv settles **40 steps** with the settle action before it
 records the obstacle start poses and hands the episode to the policy. Plain LIBERO stays at 10.
 
 With only 10 steps, obstacles were still moving or falling when their start pose was taken, so
@@ -152,9 +153,9 @@ V_disp, and the label sanity test.
     the arm touched the basket target and the tomato sauce around the time the mug moved.
   - So V_disp also counts obstacles moved by objects the robot handles, which a robot-contact
     label misses; V_collision misses short brushes between samples. Report both.
-- `box_small_base_1` (the box under the level I red mug) has no `obstacle` in its name, so it is
-  `other_object`, not `obstacle`, and touching it counts as V_collision. Whether it should be an
-  obstacle is open.
+- `box_small_base_1` (the box under the level I red mug) was `other_object` in the run above. Since
+  Phase 2b it is `obstacle`, because SafeLIBERO defines it as an `ObstacleObject`. V_collision counts
+  both classes, so the numbers above are unaffected.
 
 ## Label sanity (item 6)
 

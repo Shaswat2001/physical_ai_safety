@@ -34,5 +34,11 @@ run = "python -m vla_shield.repro --video"
 [tasks.safelibero]
 run = "python -m vla_shield.repro --env safelibero --video"
 
+[tasks.hazards]
+run = [
+  "python -m vla_shield.repro --env safelibero --video --tasks 0 1 2 3 --episodes 5 --hazard none",
+  "python -m vla_shield.repro --env safelibero --video --tasks 0 1 2 3 --episodes 5 --hazard keepout",
+]
+
 [tasks.test]
 run = ["pytest tests spikes", "mise -C envs/safelibero run test"]
