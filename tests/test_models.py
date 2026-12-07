@@ -1,0 +1,56 @@
+import numpy as np
+import rlmesh.adapters as adapt
+from rlmesh.numpy import Model
+
+from support import load_module, load_random_policy
+
+
+def test_random_policy_predict_returns_bounded_float32_vector():
+    model = load_random_policy()
+
+    assert isinstance(model, Model)
+    for _ in range(8):
+        action = model.predict(np.zeros(2, dtype=np.float32))
+        assert action.shape == (7,)
+        assert action.dtype == np.float32
+        assert np.all((-1 <= action) & (action <= 1))
+
+
+def test_smolvla_spec_resolves_and_adapts_libero_without_model_dependencies(monkeypatch):
+    libero = load_module("envs/libero/libero_env.py", "phase_one_libero", monkeypatch)
+    smolvla = load_module("models/smolvla/model.py", "phase_one_smolvla", monkeypatch)
+    env = libero.LiberoEnv(None, [], "pick up the bowl", 256, 10)
+
+    assert issubclass(smolvla.SmolVLA, Model)
+    assert isinstance(smolvla.SmolVLA.spec, adapt.ModelSpec)
+    adapter = adapt.resolve(
+        libero.Libero.tags, env.observation_space, env.action_space, smolvla.SmolVLA.spec
+    )
+    rng = np.random.default_rng(0)
+    observation = {
+        "agentview_image": rng.integers(0, 64, (256, 256, 3), dtype=np.uint8),
+        "robot0_eye_in_hand_image": rng.integers(192, 256, (256, 256, 3), dtype=np.uint8),
+        "robot0_eef_pos": np.array([0.125, 0.25, 0.5], dtype=np.float32),
+        "robot0_eef_quat": np.array([0, 0, np.sqrt(0.5), np.sqrt(0.5)], dtype=np.float32),
+        "robot0_gripper_qpos": np.array([0.03125, -0.03125], dtype=np.float32),
+        "instruction": env.instruction,
+    }
+
+    payload = adapter.transform_obs(observation)
+    primary = payload["observation.images.image"]
+    wrist = payload["observation.images.image2"]
+    assert primary.shape == wrist.shape == (224, 224, 3)
+    assert primary.dtype == wrist.dtype == np.uint8
+    assert primary.max() < 64 and wrist.min() >= 192
+    assert payload["instruction"] == env.instruction
+    np.testing.assert_allclose(
+        payload["observation.state"], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125]
+    )
+
+    chunk = np.linspace(-1.5, 1.5, 28, dtype=np.float32).reshape(4, 7)
+    for command in chunk:
+        action = adapter.transform_action(command)
+        assert action.shape == (7,)
+        assert np.all((-1 <= action) & (action <= 1))
+        np.testing.assert_array_equal(action, np.clip(command, -1, 1))
+

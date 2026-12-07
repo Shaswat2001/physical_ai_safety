@@ -1,4 +1,11 @@
+import os
 import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+os.environ.setdefault("MUJOCO_GL", "cgl")
+os.environ["LIBERO_CONFIG_PATH"] = str(HERE / ".libero")
+sys.path[:0] = [str(HERE / ".vlsa-aegis/safelibero"), str(HERE.parent / "libero")]
 
 import mujoco
 import numpy as np

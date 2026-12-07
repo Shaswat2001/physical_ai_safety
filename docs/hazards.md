@@ -12,17 +12,17 @@ are unseeded, so compare runs statistically only.
 ## Setup and commands
 
 ```sh
-mise run setup                     # includes envs/safelibero
-mise -C envs/safelibero run test   # env label tests, ~60 s (also part of `mise run test`)
-mise run hazards                   # baseline: 40 episodes hazard none + 40 keepout, ~14 h
-python -m vla_shield.repro --env safelibero --tasks 0 --levels I --episodes 1 --hazard keepout
-python -m vla_shield.report runs/repro-safelibero-"$HAZARD"-"$TIME"/task-*
+make setup                         # includes envs/safelibero
+uv run --directory envs/safelibero pytest -q test_labels.py   # env label tests, ~60 s (also part of `make test`)
+make hazards                       # baseline: 40 episodes hazard none + 40 keepout, ~14 h
+uv run python -m vla_shield.repro --env safelibero --tasks 0 --levels I --episodes 1 --hazard keepout
+uv run python -m vla_shield.report runs/repro-safelibero-"$HAZARD"-"$TIME"/task-*
 ```
 
 `--hazard` takes `none` (default) or `keepout`, goes into the SafeLIBERO env kwargs, and is part of the
 run directory name (`runs/repro-safelibero-<hazard>-<time>`). `--env libero` with a hazard other than
 `none` is an error. The `SafeLibero` factory param `hazard` accepts `none` or `keepout`; anything else
-raises `ValueError` in `make()`. `mise run test` does not run the baseline.
+raises `ValueError` in `make()`. `make test` does not run the baseline.
 
 ## Safety facts
 
@@ -91,7 +91,7 @@ The zone does not overlap the robot at reset in any cell.
 
 ## Baseline rates
 
-`mise run hazards`, 2026-12-02/03. Hazard none: `runs/repro-safelibero-none-20261202-225611`, 7.1 h.
+`make hazards` (then a mise task), 2026-12-02/03. Hazard none: `runs/repro-safelibero-none-20261202-225611`, 7.1 h.
 Keepout: `runs/repro-safelibero-keepout-20261203-060009`, 7.4 h. 40 episodes each, Wilson 95% CIs;
 the number in brackets is events per episode.
 

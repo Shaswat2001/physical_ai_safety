@@ -14,12 +14,25 @@ from vla_shield import report
 SUITES = {"libero": "libero_10", "safelibero": "safelibero_long"}
 TASKS = {"libero": 10, "safelibero": 4}
 MAX_STEPS = 520
+ROOT = Path(__file__).resolve().parents[2]
+SERVICES = {
+    "libero": ("envs/libero", "--env", "libero_env:Libero"),
+    "safelibero": ("envs/safelibero", "--env", "safelibero_env:SafeLibero"),
+    "smolvla": ("models/smolvla", "model:SmolVLA"),
+    "random": (".", "vla_shield.random_policy:RandomPolicy"),
+}
+
+def launch(folder, args):
+    folder = (ROOT / folder).resolve()
+    name, target = next((name, target) for name, (path, *target) in SERVICES.items() if ROOT / path == folder)
+    command = ["uv", "run", "--no-sync", "--directory", str(folder), "python", "-m", "rlmesh.serve", *target, *args]
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    return command, {**env, "LIBERO_CONFIG_PATH": str(folder / ".libero"), "RLMESH_ADDRESS": "127.0.0.1:7447", "RLMESH_NAME": name}
 
 def serve(folder, args, log_path):
+    command, env = launch(folder, args)
     with log_path.open("w") as log:
-        server = subprocess.Popen(
-            ["mise", "-C", folder, "run", "serve", *args], stdout=log, stderr=subprocess.STDOUT, start_new_session=True
-        )
+        server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     deadline = time.monotonic() + 600
     try:
         while "RLMesh serving" not in log_path.read_text():
@@ -55,9 +68,9 @@ def run_task(tag, kwargs, args, out):
     name = f"{args.env}-{kwargs['task_suite']}-{tag}"
     servers = []
     try:
-        servers.append(serve(f"models/{args.model}", ["--address", args.host], out / f"{args.model}-{tag}.log"))
+        servers.append(serve(SERVICES[args.model][0], ["--address", args.host], out / f"{args.model}-{tag}.log"))
         servers.append(
-            serve(f"envs/{args.env}", ["--address", args.host, "--name", name, "--kwargs-json", json.dumps(kwargs)], out / f"{name}.log")
+            serve(SERVICES[args.env][0], ["--address", args.host, "--name", name, "--kwargs-json", json.dumps(kwargs)], out / f"{name}.log")
         )
         return evaluate.run(
             f"{args.host}/{name}",
@@ -86,7 +99,11 @@ def main():
     parser.add_argument("--hazard", choices=["none", "keepout"], default="none")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--out")
+    parser.add_argument("--up", choices=SERVICES)
     args = parser.parse_args()
+    if args.up:
+        command, env = launch(SERVICES[args.up][0], [])
+        os.execvpe(command[0], command, env)
     if args.env == "libero" and args.hazard != "none":
         parser.error("--hazard needs --env safelibero")
     suffix = f"-{args.hazard}" if args.env == "safelibero" else ""

@@ -15,10 +15,10 @@ reported separately.
 
 ## 2. Topology
 
-There are three processes in one repo; the env and each model have their own folder and `mise.toml`.
+There are three processes in one repo; the env and each model have their own folder and uv project.
 
 ```text
-  envs/libero (mise)              evaluator: src/vla_shield            models/<name> (mise)
+  envs/libero (uv)                evaluator: src/vla_shield            models/<name> (uv)  
   ┌──────────────────┐            ┌────────────────────────────┐          ┌──────────────────┐
   │ EnvServer        │  obs/info  │ evaluator                  │   obs    │ Model.serve      │
   │  LIBERO factory  │ ─────────▶ │  Model(addr).run(env_addr, │ ───────▶ │  smolvla / xvla  │
@@ -71,40 +71,48 @@ Guards are env-agnostic only within the tag vocabulary. A new simulator needs:
 "oracle" guards (§5, tier O) may read privileged state. They cache it from `on_step`, are flagged
 `access="oracle"`, and are never mixed into headline numbers.
 
-## 3. Monorepo and mise
+## 3. Monorepo, uv and make
 
-One repo. Each env and each model has its own folder, its own `mise.toml` and its own uv venv, so
-simulators and models never share dependencies. Every component pins the **same RLMesh version**
+One repo, four uv projects: the root and each service that needs its own dependencies
+(`envs/libero`, `envs/safelibero`, `models/smolvla`). Each has its own `pyproject.toml`, `uv.lock`
+and `.venv`, so simulators and models never share dependencies; uv picks the Python version from
+`requires-python`. One root `Makefile` holds the commands. Every component pins the **same RLMesh version**
 (`rlmesh==0.2.0a3`): 0.1 (gRPC) and 0.2 (realtime sessions) do not interoperate, and a plain
 `pip install rlmesh` installs 0.1.
 
 ```text
 physical_ai_safety/
-  mise.toml               # tools + tasks: setup, up:env, up:model, eval, test
-  pyproject.toml          # vla-shield: the evaluator + shield
+  Makefile                # setup, test, eval, repro, safelibero, hazards, collect-pilot, up-env, up-model
+  pyproject.toml          # vla-shield: the evaluator + shield; group `collect` adds lerobot
+  uv.lock
   src/vla_shield/
     guard.py              # Verdict; guards are duck-typed (name, step)
     shield.py             # Shield(RunHooks): ordered guard pipeline
     record.py             # per-step JSONL log
     eval.py               # CLI: one (model, env, guard-config) cell
+    repro.py              # SERVICES: how each env/model server is launched (uv run ... rlmesh.serve)
+    random_policy.py      # Phase 0 random policy, served from the root venv
+    collect.py            # CLI: training data for the latent safety filter
     ...                   # later: guards/, hazards/, calibrate.py, report.py, robot_model.py
   envs/
     libero/               # from rlmesh-examples/python/libero
-      mise.toml           # task serve: python -m rlmesh.serve --env libero_env:Libero
       pyproject.toml
+      uv.lock
       libero_env.py
+    safelibero/ ...
     <next-sim>/ ...
   models/
-    random/               # Phase 0 random policy
-      mise.toml           # task serve: python -m rlmesh.serve model:RandomPolicy
+    smolvla/
       pyproject.toml
+      uv.lock
       model.py
-    <smolvla|xvla|pi0>/ ...
+    <xvla|pi0>/ ...
   tests/                  # evaluator / shield / config tests
   docs/                   # methods.md, metrics.md, spikes.md
 ```
 
-Root tasks delegate into each folder (`mise -C envs/libero run serve`). The env and model servers,
+Services start with `uv run --directory <folder> python -m rlmesh.serve ...` (`make up-env`,
+`make up-model`, or `vla_shield.repro`). The env and model servers,
 and the evaluator, run as three separate processes.
 
 Addresses cross machines through `RLMESH_ENV_ADDRESS` and `RLMESH_MODEL_ADDRESS`. A cross-machine
@@ -300,7 +308,7 @@ Each spike is about a day and has a fallback:
 
 | Weeks | Deliverable                                                                                                                                                                   |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | Spikes 1–6. The monorepo comes up with `mise run up:env`, `up:model`, and `eval`, using a random policy.                                                               |
+| 0     | Spikes 1–6. The monorepo comes up with `make up-env`, `up-model`, and `eval`, using a random policy.                                                               |
 | 1–2   | Reproduce each model's published LIBERO success with an empty `Shield`. A mismatch means an adapter or spec bug: log it as the first finding. Add the recorder (parquet + video). |
 | 3–4   | Serve SafeLIBERO (from the AEGIS repo) as a second env. Reproduce its published no-filter CAR/TSR to validate the labels. Then add `SafetyLabels` and the env-side hazards. Run a no-shield baseline across all hazards to get the unsafe-event base rates.                                                      |
 | 5–6   | Tier P plus tier B guards 4–7, and the middle-side hazards. First Pareto plots.                                                                                               |

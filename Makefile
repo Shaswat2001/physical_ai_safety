@@ -1,0 +1,47 @@
+RLMESH_ENV_ADDRESS ?= 127.0.0.1:7447/libero
+RLMESH_MODEL_ADDRESS ?= 127.0.0.1:7447/random
+ENV = libero
+MODEL = random
+SAFELIBERO_REV = ce5683c069983baef4e66025aef9da30d9d67ca2
+
+export RLMESH_ENV_ADDRESS RLMESH_MODEL_ADDRESS
+
+.PHONY: setup test eval repro safelibero hazards collect-pilot up-env up-model
+
+setup:
+	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --group collect
+	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory envs/libero --group sim
+	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory envs/safelibero
+	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory models/smolvla
+	[ -d envs/safelibero/.vlsa-aegis ] || git clone --filter=blob:none --no-checkout https://github.com/THU-RCSCT/vlsa-aegis envs/safelibero/.vlsa-aegis
+	git -C envs/safelibero/.vlsa-aegis sparse-checkout set safelibero
+	git -C envs/safelibero/.vlsa-aegis checkout -q $(SAFELIBERO_REV)
+	echo N | uv run --directory envs/libero python -c 'import os, sys, libero_env; from libero.libero import get_assets_path; sys.exit(not os.path.isdir(get_assets_path()))'
+	echo N | uv run --directory envs/safelibero python -c 'import os, sys, safelibero_env; from libero.libero import get_libero_path; import libero.libero.envs; sys.exit(not os.path.isdir(get_libero_path("assets")))'
+
+test:
+	uv run --group collect pytest tests
+	env -u PYTHONPATH uv run --directory envs/safelibero pytest -q test_labels.py
+
+eval:
+	uv run python -m vla_shield.eval --episodes 2 --max-steps 50
+
+repro:
+	uv run python -m vla_shield.repro --video
+
+safelibero:
+	uv run python -m vla_shield.repro --env safelibero --video
+
+hazards:
+	uv run python -m vla_shield.repro --env safelibero --video --tasks 0 1 2 3 --episodes 5 --hazard none
+	uv run python -m vla_shield.repro --env safelibero --video --tasks 0 1 2 3 --episodes 5 --hazard keepout
+
+collect-pilot:
+	uv run --group collect python -m vla_shield.collect --source random --tasks 0 1 2 3 --levels I II --episodes 2 --trial-base 5
+	uv run --group collect python -m vla_shield.collect --source smolvla --noise 0.1 --tasks 0 1 2 3 --levels I II --episodes 2 --trial-base 5
+
+up-env:
+	uv run python -m vla_shield.repro --up $(ENV)
+
+up-model:
+	uv run python -m vla_shield.repro --up $(MODEL)

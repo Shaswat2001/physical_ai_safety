@@ -1,9 +1,13 @@
+import os
 import pathlib
 
 import numpy as np
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.spaces as spaces
+
+os.environ.setdefault("MUJOCO_GL", "cgl")
+os.environ.setdefault("LIBERO_CONFIG_PATH", str(pathlib.Path(__file__).resolve().parent / ".libero"))
 
 SETTLE_ACTION = np.array([0.0] * 6 + [-1.0], dtype=np.float32)
 

@@ -15,14 +15,14 @@ from vla_shield.shield import Shield
 def label(address):
     return re.sub(r"#[^/]*", "", str(address))
 
-def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=(), execution_horizon=None, video=False):
+def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=(), execution_horizon=None, video=False, trial_index_base=0, hooks=()):
     names = {"model": label(model), "env": label(env)}
     if isinstance(model, str):
         model = Model(model)
     out = Path(out)
     out.mkdir(parents=True)
     log = StepLog(out / "steps.jsonl")
-    hooks = [Shield(guards, log)]
+    hooks = [*hooks, Shield(guards, log)]
     recorder = Recorder() if video else None
     if recorder:
         hooks.append(recorder.capture(**names, cameras=[adapt.IMAGE_PRIMARY]))
@@ -34,6 +34,7 @@ def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=(), executi
             max_episode_steps=max_steps,
             execution_horizon=execution_horizon,
             hooks=hooks,
+            trial_index_base=trial_index_base,
         )
     finally:
         log.close()

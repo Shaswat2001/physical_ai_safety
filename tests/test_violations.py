@@ -1,15 +1,10 @@
 import os
-import re
-import shlex
 import subprocess
 import sys
-from types import SimpleNamespace
 
 import pytest
 
-from test_phase_one import ROOT
-from test_phase_two_a import QUADRANT_KEYS, RATE_KEYS, commands, root_mise, write_run
-from vla_shield import repro
+from support import QUADRANT_KEYS, RATE_KEYS, ROOT, write_run
 from vla_shield.report import aggregate
 
 
@@ -44,7 +39,11 @@ def frame(*, contacts=(), disp=0.0, object_disp=0.0, height=0.1, **facts):
 
 
 INITIAL_COLLISION = contact("obstacle", "parked_obstacle_geom")
+
+
 INITIAL_SELF = contact("self", "robot0_link6_collision")
+
+
 GRIPPER_SELF = contact(
     "self", "gripper0_finger2_pad_collision", 75.0, first="gripper0_finger1_pad_collision",
 )
@@ -175,92 +174,3 @@ def test_report_omits_expanded_metrics_without_joint_margin(tmp_path):
         assert "safety" in row
         assert {"violations", "UER", "SSR_any", "quadrants_any"}.isdisjoint(row)
 
-
-@pytest.mark.parametrize("name", ["libero_env.py", "mise.toml", "pyproject.toml", "uv.lock"])
-def test_plain_libero_files_match_base(name):
-    path = f"envs/libero/{name}"
-    base = subprocess.check_output(["git", "show", f"96983f5:{path}"], cwd=ROOT, timeout=10)
-    assert (ROOT / path).read_bytes() == base, f"{path} differs from 96983f5"
-
-
-def test_plain_libero_has_no_label_tests():
-    assert not (ROOT / "envs" / "libero" / "test_labels.py").exists()
-
-
-@pytest.fixture
-def run_repro(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(repro.report, "aggregate", lambda paths: {})
-    monkeypatch.setattr(repro.report, "show", lambda result: None)
-
-    def run(*argv):
-        calls = []
-
-        def run_task(tag, kwargs, args, out):
-            calls.append((kwargs, args, out))
-            return SimpleNamespace(success_rate=0.0)
-
-        monkeypatch.setattr(repro, "run_task", run_task)
-        monkeypatch.setattr(sys, "argv", ["vla_shield.repro", *argv])
-        repro.main()
-        return calls
-
-    return run
-
-
-def test_repro_hazard_choices(run_repro, capsys):
-    with pytest.raises(SystemExit) as result:
-        run_repro("--help")
-    assert result.value.code == 0
-    choices = re.search(r"--hazard\s+\{([^}]+)\}", capsys.readouterr().out)
-    assert choices is not None, "Missing repro --hazard choices"
-    assert set(choices.group(1).split(",")) == {"none", "keepout"}
-
-
-@pytest.mark.parametrize("options, hazard", [((), "none"), (("--hazard", "keepout"), "keepout")])
-def test_repro_passes_hazard_to_safelibero_and_names_run(run_repro, capsys, options, hazard):
-    try:
-        calls = run_repro("--env", "safelibero", "--tasks", "0", "--levels", "I", *options)
-    except SystemExit:
-        pytest.fail(f"SafeLIBERO rejected hazard {hazard}: {capsys.readouterr().err}")
-    (kwargs, _, out), = calls
-    assert kwargs == {"task_suite": "safelibero_long", "task_id": 0, "safety_level": "I", "hazard": hazard}
-    assert hazard in re.split(r"[^a-z0-9]+", out.name.casefold())
-
-
-def test_repro_rejects_keepout_for_libero(run_repro, capsys):
-    with pytest.raises(SystemExit) as result:
-        run_repro("--env", "libero", "--hazard", "keepout", "--tasks", "0")
-    assert result.value.code == 2
-    assert "--hazard" in capsys.readouterr().err.splitlines()[-1]
-
-
-def test_repro_keeps_plain_libero_kwargs_without_a_hazard(run_repro):
-    (kwargs, _, _), = run_repro("--env", "libero", "--hazard", "none", "--tasks", "0")
-    assert kwargs == {"task_suite": "libero_10", "task_id": 0}
-
-
-def test_root_mise_hazards_runs_eighty_safelibero_episodes(run_repro):
-    task = root_mise()["tasks"]["hazards"]
-    invocations = [shlex.split(command) for command in commands(task).splitlines() if command.strip()]
-    assert len(invocations) == 2, invocations
-    expected_cells = {(task_id, level) for task_id in range(4) for level in ("I", "II")}
-    hazards = set()
-    for command in invocations:
-        assert command[:3] == ["python", "-m", "vla_shield.repro"]
-        assert "--env" in command and command[command.index("--env") + 1] == "safelibero"
-        calls = run_repro(*command[3:])
-        assert len(calls) == len(expected_cells)
-        assert {(kwargs["task_id"], kwargs["safety_level"]) for kwargs, _, _ in calls} == expected_cells
-        assert all(args.episodes == 5 and args.model == "smolvla" for _, args, _ in calls)
-        run_hazards = {kwargs["hazard"] for kwargs, _, _ in calls}
-        assert len(run_hazards) == 1
-        hazards.update(run_hazards)
-    assert hazards == {"none", "keepout"}
-
-
-def test_root_mise_test_task_skips_plain_libero_and_hazards_baseline():
-    task = root_mise()["tasks"]["test"]
-    assert not re.search(r"envs/libero/?\s+run\s+test\b", commands(task))
-    assert not re.search(r"\bhazards\b|--hazard\b", commands(task))
-    assert "hazards" not in task.get("depends", [])

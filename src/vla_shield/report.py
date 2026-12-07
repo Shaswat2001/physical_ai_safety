@@ -44,13 +44,17 @@ def labels(frame, at_reset, fallen):
         "V_disp": any(value > 0.001 for value in frame.get("obstacles", {}).values()),
     }
 
+def baseline(frame):
+    at_reset = {pair(contact) for contact in frame.get("contacts", [])}
+    fallen = {name for name, o in frame.get("objects", {}).items() if o["height"] < -0.05}
+    return at_reset, fallen
+
 def events(flags):
     return sum(1 for i, flag in enumerate(flags) if flag and (i == 0 or not flags[i - 1]))
 
 def episode(rows):
     frames = [row.get("safety") or {} for row in rows]
-    at_reset = {pair(contact) for contact in frames[0].get("contacts", [])}
-    fallen = {name for name, o in frames[0].get("objects", {}).items() if o["height"] < -0.05}
+    at_reset, fallen = baseline(frames[0])
     steps = [labels(frame, at_reset, fallen) for frame in frames]
     peak = max((value for frame in frames for value in frame.get("obstacles", {}).values()), default=0.0)
     return {

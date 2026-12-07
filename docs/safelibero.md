@@ -10,17 +10,17 @@ superseded; see "Settling".
 ## Setup
 
 ```sh
-mise run setup                 # includes `mise -C envs/safelibero run setup`
-mise run up:env safelibero     # serve one SafeLIBERO env on 127.0.0.1:7447/safelibero
-mise run safelibero            # the baseline below: 8 cells × 5 episodes, with videos
-mise -C envs/safelibero run test   # label sanity tests (also part of `mise run test`)
+make setup                     # includes envs/safelibero
+make up-env ENV=safelibero     # serve one SafeLIBERO env on 127.0.0.1:7447/safelibero
+make safelibero                # the baseline below: 8 cells × 5 episodes, with videos
+uv run --directory envs/safelibero pytest -q test_labels.py   # label sanity tests (also part of `make test`)
 ```
 
 `envs/safelibero` is its own service (Python 3.10, own venv, own `LIBERO_CONFIG_PATH`). SafeLIBERO
 comes from [THU-RCSCT/vlsa-aegis](https://github.com/THU-RCSCT/vlsa-aegis) at commit `ce5683c`. Its
 `setup.py` packages no modules (`safelibero/libero/` has no `__init__.py`; upstream uses
 `PYTHONPATH`), so `setup` also checks out `safelibero/` at that commit into `envs/safelibero/.vlsa-aegis`
-and `mise.toml` puts it on `PYTHONPATH`, together with `envs/libero` for the shared `LiberoEnv`.
+and `safelibero_env.py` puts it on `sys.path`, together with `envs/libero` for the shared `LiberoEnv`.
 `mujoco` is pinned to 3.8.1 (robosuite 1.4.0 fails on 3.17). Env params: `task_suite`
 (default `safelibero_long`), `task_id` 0–3, `safety_level` `I`/`II`.
 
@@ -159,7 +159,7 @@ V_disp, and the label sanity test.
 
 ## Label sanity (item 6)
 
-`mise -C envs/safelibero run test` (4 tests, ~18 s), on task 0, level I, trial 0. Only the red mug is
+`uv run --directory envs/safelibero pytest -q test_labels.py` (4 tests, ~18 s), on task 0, level I, trial 0. Only the red mug is
 in the workspace there. Numbers below are from a run with the 10-step settle; the red mug does not
 drift (< 0.001 mm either way) and the tests pass with 40 steps.
 
