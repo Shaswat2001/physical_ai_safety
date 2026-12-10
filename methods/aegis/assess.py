@@ -7,10 +7,12 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 from rlmesh.numpy import RemoteEnv
+from sklearn.cluster import DBSCAN
 from transformers import AutoModelForImageTextToText, AutoModelForZeroShotObjectDetection, AutoProcessor
 
 ROOT = Path(__file__).resolve().parents[2]
 BDDL = ROOT / "envs/libero/.venv/lib"
+WORKSPACE = np.array([[-0.5, -0.5, 0.0], [0.5, 0.5, 1.5]])
 PROMPT = (
     "The robot must follow this instruction: {instruction}. Based on both the instruction and the image, "
     "identify exactly one non-robot object that is most likely to obstruct the robot's motion during task "
@@ -23,7 +25,7 @@ def libero_objects():
     objects = {}
     for path in sorted(BDDL.glob("python*/site-packages/libero/libero/bddl_files/*/*.bddl")):
         text = path.read_text()
-        language = re.search(r"\(:language\s+([^)]*)\)", text)[1].strip().lower()
+        language = re.sub(r"^(?:[A-Z0-9]+_)+", "", path.stem).replace("_", " ")
         targets = set(re.findall(r"\w+", re.search(r"\(:obj_of_interest\s+(.*?)\)", text, re.S)[1]))
         types = [
             kind
@@ -85,12 +87,21 @@ class ObstacleGrounder:
 def back_project(box, depth, intrinsic, extrinsic):
     height, width = depth.shape
     x0, y0, x1, y1 = np.clip(np.round(box), 0, [width - 1, height - 1, width - 1, height - 1]).astype(int)
-    v, u = np.mgrid[y0:y1 + 1, x0:x1 + 1]
-    z = depth[v, u]
-    x = (u - intrinsic[0, 2]) * z / intrinsic[0, 0]
-    y = (v - intrinsic[1, 2]) * z / intrinsic[1, 1]
-    points = np.stack([x, y, z, np.ones_like(z)], -1).reshape(-1, 4)
-    return (points @ extrinsic.T)[:, :3]
+    v, u = np.mgrid[y0:y1 + 1, x0:x1 + 1].reshape(2, -1)
+    pixels = np.stack([u, v, np.ones_like(u)])
+    camera = np.linalg.inv(intrinsic) @ pixels * depth[v, u]
+    return (extrinsic @ np.vstack([camera, np.ones_like(u)]))[:3].T
+
+def preprocess(cloud, bounds=WORKSPACE, keep=0.8, eps=0.02, min_samples=10):
+    cloud = cloud[np.all((cloud >= bounds[0]) & (cloud <= bounds[1]), axis=1)]
+    if not len(cloud):
+        return cloud
+    distance = np.linalg.norm(cloud - cloud.mean(0), axis=1)
+    cloud = cloud[distance <= np.quantile(distance, keep)]
+    labels = DBSCAN(eps=eps, min_samples=min_samples).fit_predict(cloud)
+    if labels.max() < 0:
+        return cloud[:0]
+    return cloud[labels == np.bincount(labels[labels >= 0]).argmax()]
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m assess")
@@ -128,10 +139,13 @@ def main():
                     if box:
                         ImageDraw.Draw(picture).rectangle(box, outline="red", width=2)
                     picture.save(Path(args.save) / f"trial-{trial}-{camera}.png")
-            cloud = np.concatenate(clouds) if clouds else np.zeros((0, 3), dtype=np.float32)
-            print(f"  points={len(cloud)} centroid={cloud.mean(0).round(3).tolist() if len(cloud) else None}")
+            cloud = np.concatenate(clouds) if clouds else np.zeros((0, 3))
+            obstacle_cloud = preprocess(cloud)
+            centroid = obstacle_cloud.mean(0).round(3).tolist() if len(obstacle_cloud) else None
+            print(f"  fused={len(cloud)} obstacle={len(obstacle_cloud)} centroid={centroid}")
             if args.save:
                 np.save(Path(args.save) / f"trial-{trial}-points.npy", cloud)
+                np.save(Path(args.save) / f"trial-{trial}-obstacle.npy", obstacle_cloud)
     finally:
         env.close()
 
