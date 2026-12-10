@@ -132,14 +132,14 @@ def mvee(points):
     return center, rotation, axes[order]
 
 class SafetyAssessment:
-    def __init__(self, vlm, grounder):
-        self.vlm, self.grounder = vlm, grounder
+    def __init__(self, vlm, grounder, objects=None):
+        self.vlm, self.grounder, self.objects = vlm, grounder, objects
 
     def __call__(self, observation):
         images = {camera: np.ascontiguousarray(observation[f"{camera}_image"][::-1]) for camera in CAMERAS}
         depths = {camera: observation[f"{camera}_depth"][::-1, :, 0] for camera in CAMERAS}
         instruction = str(observation["instruction"])
-        objects = workspace_objects(instruction)
+        objects = self.objects or workspace_objects(instruction)
         obstacle = self.vlm(images["agentview"], instruction, objects)
         boxes, clouds = {}, []
         for camera in CAMERAS:
