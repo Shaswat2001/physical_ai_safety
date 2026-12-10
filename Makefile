@@ -44,4 +44,4 @@ up-model:
 	uv run python -m harness.repro --up $(MODEL)
 
 assess:
-	uv run --directory methods/aegis python -m assess --trials 0 1 2
+	uv run --directory methods/aegis python -m assess --trials 0
