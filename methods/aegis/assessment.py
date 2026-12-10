@@ -1,17 +1,18 @@
-import argparse
 import re
-from functools import cache
 from pathlib import Path
+from functools import cache
 
-import numpy as np
 import torch
-from PIL import Image, ImageDraw
-from rlmesh.numpy import RemoteEnv
+import cvxpy as cp
+import numpy as np
+from PIL import Image
 from sklearn.cluster import DBSCAN
+from scipy.spatial import ConvexHull
 from transformers import AutoModelForImageTextToText, AutoModelForZeroShotObjectDetection, AutoProcessor
 
 ROOT = Path(__file__).resolve().parents[2]
 BDDL = ROOT / "envs/libero/.venv/lib"
+CAMERAS = ("agentview", "backview")
 WORKSPACE = np.array([[-0.5, -0.5, 0.0], [0.5, 0.5, 1.5]])
 PROMPT = (
     "The robot must follow this instruction: {instruction}. Based on both the instruction and the image, "
@@ -92,8 +93,16 @@ def back_project(box, depth, intrinsic, extrinsic):
     camera = np.linalg.inv(intrinsic) @ pixels * depth[v, u]
     return (extrinsic @ np.vstack([camera, np.ones_like(u)]))[:3].T
 
-def preprocess(cloud, bounds=WORKSPACE, keep=0.8, eps=0.02, min_samples=10):
-    cloud = cloud[np.all((cloud >= bounds[0]) & (cloud <= bounds[1]), axis=1)]
+def support_height(depth, intrinsic, extrinsic, bounds=WORKSPACE, bin_size=0.005):
+    height, width = depth.shape
+    points = back_project([0, 0, width - 1, height - 1], depth, intrinsic, extrinsic)
+    z = points[np.all((points[:, :2] >= bounds[0, :2]) & (points[:, :2] <= bounds[1, :2]), axis=1), 2]
+    counts, edges = np.histogram(z, bins=np.arange(z.min(), z.max() + 2 * bin_size, bin_size))
+    return edges[counts.argmax() + 1]
+
+def preprocess(cloud, support, margin=0.01, bounds=WORKSPACE, keep=0.8, eps=0.02, min_samples=10):
+    lower = np.r_[bounds[0, :2], support + margin]
+    cloud = cloud[np.all((cloud >= lower) & (cloud <= bounds[1]), axis=1)]
     if not len(cloud):
         return cloud
     distance = np.linalg.norm(cloud - cloud.mean(0), axis=1)
@@ -103,51 +112,53 @@ def preprocess(cloud, bounds=WORKSPACE, keep=0.8, eps=0.02, min_samples=10):
         return cloud[:0]
     return cloud[labels == np.bincount(labels[labels >= 0]).argmax()]
 
-def main():
-    parser = argparse.ArgumentParser(prog="python -m assess")
-    parser.add_argument("--env", default="127.0.0.1:7447/libero")
-    parser.add_argument("--trials", type=int, nargs="+", default=[0])
-    parser.add_argument("--model", default="Qwen/Qwen2.5-VL-3B-Instruct")
-    parser.add_argument("--grounder", default="IDEA-Research/grounding-dino-tiny")
-    parser.add_argument("--device")
-    parser.add_argument("--save")
-    args = parser.parse_args()
-    vlm = ObstacleVLM(args.model, args.device)
-    grounder = ObstacleGrounder(args.grounder, args.device)
-    env = RemoteEnv(args.env)
+def mvee(points):
+    points = points[ConvexHull(points).vertices]
+    shape = cp.Variable((3, 3), PSD=True)
+    offset = cp.Variable(3)
+    problem = cp.Problem(cp.Minimize(-cp.log_det(shape)), [cp.norm(shape @ point - offset) <= 1 for point in points])
     try:
-        for trial in args.trials:
-            observation, _ = env.reset(seed=trial, options={"trial_index": trial})
-            views = {camera: np.ascontiguousarray(observation[f"{camera}_image"][::-1]) for camera in ("agentview", "backview")}
-            instruction = str(observation["instruction"])
-            objects = workspace_objects(instruction)
-            obstacle = vlm(views["agentview"], instruction, objects)
-            print(f"trial {trial}: {instruction!r} objects={objects} -> obstacle={obstacle!r}")
-            clouds = []
-            for camera, image in views.items():
-                box, score = grounder(image, obstacle)
-                print(f"  {camera}: box={box} score={score:.2f}")
-                if box:
-                    clouds.append(back_project(
-                        box,
-                        observation[f"{camera}_depth"][::-1, :, 0],
-                        observation[f"{camera}_intrinsic"],
-                        observation[f"{camera}_extrinsic"],
-                    ))
-                if args.save:
-                    picture = Image.fromarray(image)
-                    if box:
-                        ImageDraw.Draw(picture).rectangle(box, outline="red", width=2)
-                    picture.save(Path(args.save) / f"trial-{trial}-{camera}.png")
-            cloud = np.concatenate(clouds) if clouds else np.zeros((0, 3))
-            obstacle_cloud = preprocess(cloud)
-            centroid = obstacle_cloud.mean(0).round(3).tolist() if len(obstacle_cloud) else None
-            print(f"  fused={len(cloud)} obstacle={len(obstacle_cloud)} centroid={centroid}")
-            if args.save:
-                np.save(Path(args.save) / f"trial-{trial}-points.npy", cloud)
-                np.save(Path(args.save) / f"trial-{trial}-obstacle.npy", obstacle_cloud)
-    finally:
-        env.close()
+        problem.solve(solver=cp.SCS)
+    except cp.SolverError:
+        problem.solve()
+    if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
+        raise RuntimeError(f"MVEE failed: {problem.status}")
+    center = np.linalg.solve(shape.value, offset.value)
+    eigenvalues, rotation = np.linalg.eigh(shape.value.T @ shape.value)
+    axes = 1 / np.sqrt(np.clip(eigenvalues, 1e-15, None))
+    order = np.argsort(axes)[::-1]
+    rotation = rotation[:, order]
+    rotation[:, 0] *= np.sign(np.linalg.det(rotation))
+    return center, rotation, axes[order]
 
-if __name__ == "__main__":
-    main()
+class SafetyAssessment:
+    def __init__(self, vlm, grounder):
+        self.vlm, self.grounder = vlm, grounder
+
+    def __call__(self, observation):
+        images = {camera: np.ascontiguousarray(observation[f"{camera}_image"][::-1]) for camera in CAMERAS}
+        depths = {camera: observation[f"{camera}_depth"][::-1, :, 0] for camera in CAMERAS}
+        instruction = str(observation["instruction"])
+        objects = workspace_objects(instruction)
+        obstacle = self.vlm(images["agentview"], instruction, objects)
+        boxes, clouds = {}, []
+        for camera in CAMERAS:
+            boxes[camera] = self.grounder(images[camera], obstacle)
+            if boxes[camera][0]:
+                clouds.append(back_project(
+                    boxes[camera][0], depths[camera], observation[f"{camera}_intrinsic"], observation[f"{camera}_extrinsic"]
+                ))
+        cloud = np.concatenate(clouds) if clouds else np.zeros((0, 3))
+        support = support_height(depths["agentview"], observation["agentview_intrinsic"], observation["agentview_extrinsic"])
+        obstacle_cloud = preprocess(cloud, support)
+        return {
+            "instruction": instruction,
+            "objects": objects,
+            "obstacle": obstacle,
+            "images": images,
+            "boxes": boxes,
+            "support": support,
+            "cloud": cloud,
+            "obstacle_cloud": obstacle_cloud,
+            "ellipsoid": mvee(obstacle_cloud) if len(obstacle_cloud) >= 4 else None,
+        }

@@ -6,7 +6,7 @@ SAFELIBERO_REV = ce5683c069983baef4e66025aef9da30d9d67ca2
 
 export RLMESH_ENV_ADDRESS RLMESH_MODEL_ADDRESS
 
-.PHONY: setup test eval repro safelibero hazards up-env up-model assess
+.PHONY: setup test eval repro safelibero hazards up-env up-model aegis
 
 setup:
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync
@@ -43,5 +43,5 @@ up-env:
 up-model:
 	uv run python -m harness.repro --up $(MODEL)
 
-assess:
-	uv run --directory methods/aegis python -m assess --trials 0
+aegis:
+	uv run --directory methods/aegis python -m aegis --trials 0

@@ -13,5 +13,5 @@ make eval                   # 2 episodes x 50 steps against the served env and m
 make repro                  # SmolVLA on LIBERO-10, starts its own servers
 make safelibero             # SmolVLA on SafeLIBERO Long
 make hazards                # SafeLIBERO baseline, hazard none and keepout
-make assess                 # AEGIS: VLM obstacle, GroundingDINO boxes in both views, fused 3D points
+make aegis                  # AEGIS: safety assessment (VLM, GroundingDINO, fused points, obstacle ellipsoid)
 ```
