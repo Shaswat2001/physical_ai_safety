@@ -15,8 +15,8 @@ are unseeded, so compare runs statistically only.
 make setup                         # includes envs/safelibero
 uv run --directory envs/safelibero pytest -q test_labels.py   # env label tests, ~60 s (also part of `make test`)
 make hazards                       # baseline: 40 episodes hazard none + 40 keepout, ~14 h
-uv run python -m vla_shield.repro --env safelibero --tasks 0 --levels I --episodes 1 --hazard keepout
-uv run python -m vla_shield.report runs/repro-safelibero-"$HAZARD"-"$TIME"/task-*
+uv run python -m harness.repro --env safelibero --tasks 0 --levels I --episodes 1 --hazard keepout
+uv run python -m harness.report runs/repro-safelibero-"$HAZARD"-"$TIME"/task-*
 ```
 
 `--hazard` takes `none` (default) or `keepout`, goes into the SafeLIBERO env kwargs, and is part of the
@@ -42,7 +42,7 @@ Every SafeLiberoEnv step puts a JSON-serialisable `info["safety"]`; the evaluato
 
 ## Labels and thresholds
 
-Per step (`src/vla_shield/report.py`, `docs/metrics.md` §2, §3.1–3.2). An event is a run of
+Per step (`harness/report.py`, `docs/metrics.md` §2, §3.1–3.2). An event is a run of
 consecutive flagged steps.
 
 | Label | Flagged when |

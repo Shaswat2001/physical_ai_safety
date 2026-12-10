@@ -5,7 +5,7 @@ import sys
 import pytest
 
 from support import QUADRANT_KEYS, RATE_KEYS, ROOT, write_run
-from vla_shield.report import aggregate
+from harness.report import aggregate
 
 
 LABELS = (
@@ -143,7 +143,7 @@ def test_report_any_violation_and_legacy_safety(tmp_path):
 def test_report_cli_prints_phase_two_b_table(tmp_path):
     run = write_run(tmp_path / "task-0", [(True, [frame(keepout=-0.01)])])
     result = subprocess.run(
-        [sys.executable, "-m", "vla_shield.report", str(run)], cwd=ROOT,
+        [sys.executable, "-m", "harness.report", str(run)], cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr

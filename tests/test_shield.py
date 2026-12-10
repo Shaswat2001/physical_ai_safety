@@ -30,8 +30,8 @@ class RecordingGuard:
 
 
 def run_shield(tmp_path, *, guards=(), episodes=1):
-    from vla_shield.record import StepLog
-    from vla_shield.shield import Shield
+    from harness.record import StepLog
+    from harness.shield import Shield
 
     env = EpisodeEnv()
     model = RecordingPolicy()
@@ -57,7 +57,7 @@ def test_shield_without_guards_passes_through_actions(tmp_path):
 
 
 def test_shield_chains_guards_with_current_observation_and_context(tmp_path):
-    from vla_shield.guard import Verdict
+    from harness.guard import Verdict
 
     first = RecordingGuard(
         "offset", lambda action: action + 0.125, Verdict("modified", "offset", 0.25)

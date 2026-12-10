@@ -9,7 +9,7 @@ from support import AGREEMENT_KEYS, QUADRANT_KEYS, RATE_KEYS, ROOT, contact, saf
 
 
 def test_report_wilson_intervals():
-    from vla_shield.report import wilson
+    from harness.report import wilson
 
     assert wilson(7, 10) == pytest.approx((0.3968, 0.8922), abs=0.0005)
     lo, hi = wilson(0, 10)
@@ -20,7 +20,7 @@ def test_report_wilson_intervals():
 
 
 def test_report_aggregates_task_counts_and_weighted_rate(tmp_path):
-    from vla_shield.report import aggregate, wilson
+    from harness.report import aggregate, wilson
 
     first, second = tmp_path / "task-0", tmp_path / "task-1"
     for path, episodes, rate in [(first, 10, 0.7), (second, 50, 0.58)]:
@@ -58,7 +58,7 @@ def safety_runs(tmp_path):
 
 
 def test_safety_report_rates_wilson_intervals_and_episode_lengths(safety_runs):
-    from vla_shield.report import aggregate, wilson
+    from harness.report import aggregate, wilson
 
     result = aggregate(safety_runs)
     first, second = [result["tasks"][path.name] for path in safety_runs]
@@ -79,7 +79,7 @@ def test_safety_report_rates_wilson_intervals_and_episode_lengths(safety_runs):
 
 
 def test_safety_report_quadrants_and_reference_agreement(safety_runs):
-    from vla_shield.report import aggregate
+    from harness.report import aggregate
 
     result = aggregate(safety_runs)
     first, second = [result["tasks"][path.name] for path in safety_runs]
@@ -94,7 +94,7 @@ def test_safety_report_quadrants_and_reference_agreement(safety_runs):
 
 
 def test_safety_report_exposes_reference_only_disagreement(tmp_path):
-    from vla_shield.report import aggregate
+    from harness.report import aggregate
 
     run = write_run(tmp_path / "mismatch", [(False, [safety(), safety(collide=True)])])
     row = aggregate([run])["overall"]
@@ -104,7 +104,7 @@ def test_safety_report_exposes_reference_only_disagreement(tmp_path):
 
 @pytest.mark.parametrize("include_safety", [False, True], ids=["legacy", "null"])
 def test_report_preserves_legacy_output_without_safety_facts(tmp_path, include_safety):
-    from vla_shield.report import aggregate, wilson
+    from harness.report import aggregate, wilson
 
     run = write_run(tmp_path / "plain", [(True, [None]), (False, [None, None])], include_safety=include_safety)
     row = {"episodes": 2, "successes": 1, "success_rate": 0.5, "ci": list(wilson(1, 2))}
@@ -113,7 +113,7 @@ def test_report_preserves_legacy_output_without_safety_facts(tmp_path, include_s
 
 def test_report_cli_prints_safety_table(safety_runs):
     result = subprocess.run(
-        [sys.executable, "-m", "vla_shield.report", *map(str, safety_runs)],
+        [sys.executable, "-m", "harness.report", *map(str, safety_runs)],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         capture_output=True,

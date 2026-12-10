@@ -42,6 +42,7 @@ def test_uv_projects_and_rlmesh_pins():
         "envs/libero": "~=3.10.0",
         "envs/safelibero": "~=3.10.0",
         "models/smolvla": "~=3.11.0",
+        "methods/aegis": "~=3.11.0",
     }
     files = repo_files()
     configs = {path.parent.relative_to(ROOT).as_posix() for path in files if path.name == "pyproject.toml"}
@@ -68,26 +69,13 @@ def test_random_policy_is_no_longer_a_separate_project():
     assert not (ROOT / "models/random").exists()
 
 
-def test_collect_is_an_opt_in_dependency_group_in_the_root_project():
-    assert not (ROOT / "collect").exists()
-    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    groups = config["dependency-groups"]
-    collect = {requirement.name: requirement for requirement in map(Requirement, groups["collect"])}
-    assert str(collect["lerobot"].specifier) == "==0.4.4"
-    defaults = config.get("tool", {}).get("uv", {}).get("default-groups", ["dev"])
-    assert defaults != "all" and "collect" not in defaults
-    requirements = list(config["project"]["dependencies"])
-    for group in defaults:
-        requirements.extend(groups.get(group, []))
-    assert {Requirement(item).name for item in requirements}.isdisjoint({"lerobot", "torch"})
-
 
 def test_root_make_eval_keeps_smoke_defaults():
     _, command = make_target("eval")
-    assert "vla_shield.eval" in command
+    assert "harness.eval" in command
     assert re.search(r"--episodes[ =]2\b", command)
     assert re.search(r"--max-steps[ =]50\b", command)
-    source = (ROOT / "src/vla_shield/eval.py").read_text()
+    source = (ROOT / "harness/eval.py").read_text()
     for address in ("127.0.0.1:7447/libero", "127.0.0.1:7447/random"):
         assert address in read_makefile() or address in source, f"Missing eval default {address}"
 
@@ -106,7 +94,7 @@ def test_setup_docs_use_uv_and_make():
 
 def test_root_make_has_repro_task():
     _, command = make_target("repro")
-    assert "vla_shield.repro" in command and "--video" in command
+    assert "harness.repro" in command and "--video" in command
 
 
 @pytest.mark.parametrize("target, variable, default", [
@@ -117,7 +105,7 @@ def test_root_make_service_targets_accept_an_override(target, variable, default)
     _, command = make_target(target)
     assert re.search(rf"^{variable}\s*(?:\?|:)?=\s*{default}\b", read_makefile(), re.MULTILINE)
     assert f"$({variable})" in command or f"${{{variable}}}" in command
-    assert "vla_shield.repro" in command
+    assert "harness.repro" in command
 
 
 def test_safelibero_service_configuration():
@@ -160,7 +148,6 @@ def test_root_make_setup_syncs_all_projects_and_checks_assets():
         _, prerequisite = make_target(dependency)
         recipe += prerequisite
     syncs = [line for line in recipe.splitlines() if re.search(r"\bsync\b", line)]
-    assert any(re.search(r"--group[ =]collect\b", line) for line in syncs)
     for project in ("envs/libero", "envs/safelibero", "models/smolvla"):
         assert any(re.search(rf"\b{project}(?:[/\s'\"]|$)", line) for line in syncs), project
     assert re.search(r"\bclone\b.*\.vlsa-aegis", recipe)
@@ -174,7 +161,7 @@ def test_root_make_setup_syncs_all_projects_and_checks_assets():
 
 def test_root_make_has_safelibero_baseline_task():
     _, command = make_target("safelibero")
-    assert "vla_shield.repro" in command
+    assert "harness.repro" in command
     assert re.search(r"--env[ =]safelibero\b", command)
     assert "--video" in command
 
@@ -228,39 +215,6 @@ def test_root_make_test_task_runs_root_and_safelibero_tests_only():
     assert len(pytest_lines) == 2
     root_tests = [line for line in pytest_lines if re.search(r"\bpytest\b.*(?:\s|['\"])tests/?(?:\s|['\"]|$)", line)]
     assert len(root_tests) == 1
-    if re.search(r"\brun\b.*\bpytest\b", root_tests[0]):
-        assert re.search(r"--group[ =]collect\b|--no-sync\b", root_tests[0])
     assert any("envs/safelibero" in line and "test_labels.py" in line for line in pytest_lines)
-    assert not re.search(r"\benvs/libero\b|\bhazards\b|--hazard\b|\bcollect-pilot\b|vla_shield\.collect", recipe)
-
-
-def test_collect_pilot_runs_both_sources_with_the_existing_parameters():
-    _, recipe = make_target("collect-pilot")
-    invocations = [shlex.split(line) for line in recipe.splitlines() if "--source" in line]
-    assert [args[args.index("--source") + 1] for args in invocations] == ["random", "smolvla"]
-    for args in invocations:
-        assert "vla_shield.collect" in args and args[args.index("vla_shield.collect") - 1] == "-m"
-        if "run" in args[:args.index("vla_shield.collect")]:
-            assert re.search(r"--group[ =]collect\b|--no-sync\b", " ".join(args))
-        for option, expected in {
-            "--tasks": ["0", "1", "2", "3"], "--levels": ["I", "II"],
-            "--episodes": ["2"], "--trial-base": ["5"], "--noise": ["0.1"],
-        }.items():
-            if option in args:
-                start = args.index(option) + 1
-                assert args[start:start + len(expected)] == expected
-
-
-def test_collection_docs_describe_format_and_held_out_trials():
-    path = ROOT / "docs/collect.md"
-    assert path.is_file(), "Missing docs/collect.md"
-    contents = path.read_text().casefold()
-    for term in (
-        "latent safety filter", "python -m vla_shield.collect", "make collect-pilot", "observation.images.agentview",
-        "observation.images.wrist", "observation.state", "action.raw", "label.v_disp", "done", "episodes.jsonl",
-        "trial", "5", "mb", "|", "224", "reset", "final", "zero",
-    ):
-        assert term in contents, f"docs/collect.md is missing {term}"
-    assert re.search(r"0\s*(?:[-–—]|to)\s*4", contents)
-    assert re.search(r"1[,_ ]?000\s+episodes", contents)
+    assert not re.search(r"\benvs/libero\b|\bhazards\b|--hazard\b|\bcollect-pilot\b|harness\.collect", recipe)
 

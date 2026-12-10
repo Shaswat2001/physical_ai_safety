@@ -1,13 +1,15 @@
 [project]
-name = "vla-shield"
+name = "harness"
 version = "0.0.0"
 requires-python = "~=3.11.0"
 dependencies = ["rlmesh[numpy,gymnasium]==0.2.0a3"]
 
 [dependency-groups]
 dev = ["pytest"]
-collect = ["lerobot==0.4.4"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["harness"]

@@ -24,7 +24,7 @@ So `up:env` and `up:model` both use `RLMESH_ADDRESS=127.0.0.1:7447`. The first o
 - Serving on two ports (env on 7447, model on 7448) does not avoid this. A run invites the model into the env's session, and the model is stuck there in the same way once the env restarts.
 - Running `mise run eval` repeatedly against the same two servers works.
 
-**Spec-less models need an explicit opt-out.** A served model with `spec = None` is refused by the tagged LIBERO env ("env publishes adapter tags but this model has spec=None"). `RandomPolicy` therefore sets `spec = rlmesh.NO_ADAPTER`, and it still runs on the untagged dummy env in the tests. Setting this on the model side means `vla_shield.eval` does not need to know whether a model has a spec.
+**Spec-less models need an explicit opt-out.** A served model with `spec = None` is refused by the tagged LIBERO env ("env publishes adapter tags but this model has spec=None"). `RandomPolicy` therefore sets `spec = rlmesh.NO_ADAPTER`, and it still runs on the untagged dummy env in the tests. Setting this on the model side means `harness.eval` does not need to know whether a model has a spec.
 
 **LIBERO runs natively on macOS arm64, so no Docker is needed.**
 

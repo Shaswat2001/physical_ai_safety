@@ -42,7 +42,7 @@ def rlmesh_wire_env():
 
 
 def test_eval_run_writes_steps_and_summary_with_local_random_policy(tmp_path):
-    from vla_shield.eval import run
+    from harness.eval import run
 
     env = EpisodeEnv()
     model = load_random_policy()
@@ -65,7 +65,7 @@ def test_eval_cli_identifies_missing_env_address(tmp_path):
 
     result = subprocess.run(
         [
-            sys.executable, "-m", "vla_shield.eval",
+            sys.executable, "-m", "harness.eval",
             "--episodes", "1", "--seed", "0", "--max-steps", "4", "--out", str(tmp_path),
         ],
         cwd=ROOT,
@@ -80,7 +80,7 @@ def test_eval_cli_identifies_missing_env_address(tmp_path):
 
 
 def test_eval_replays_chunk_actions_and_logs_each_step(tmp_path):
-    from vla_shield.eval import run
+    from harness.eval import run
 
     env = DummyEnv()
     out = tmp_path / "run"
@@ -97,7 +97,7 @@ def test_eval_replays_chunk_actions_and_logs_each_step(tmp_path):
 @pytest.mark.parametrize("flag", ["--execution-horizon", "--video"])
 def test_eval_help_lists_phase_one_flags(flag):
     result = subprocess.run(
-        [sys.executable, "-m", "vla_shield.eval", "--help"],
+        [sys.executable, "-m", "harness.eval", "--help"],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         capture_output=True,
@@ -110,7 +110,7 @@ def test_eval_help_lists_phase_one_flags(flag):
 
 
 def test_eval_records_one_video_per_episode_from_tagged_camera(tmp_path):
-    from vla_shield.eval import run
+    from harness.eval import run
 
     tags = adapt.EnvTags(
         observation={"camera": adapt.ImageTag(adapt.IMAGE_PRIMARY)},
@@ -132,7 +132,7 @@ def test_eval_records_one_video_per_episode_from_tagged_camera(tmp_path):
 
 @pytest.mark.parametrize("over_wire", [False, True], ids=["local", "rlmesh_wire"])
 def test_eval_preserves_nested_safety_and_logs_null_when_missing(tmp_path, request, over_wire):
-    from vla_shield.eval import run
+    from harness.eval import run
 
     env = request.getfixturevalue("rlmesh_wire_env") if over_wire else SafetyEnv()
     out = tmp_path / "run"

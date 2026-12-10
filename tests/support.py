@@ -95,8 +95,8 @@ def read_jsonl(path):
 
 
 def load_random_policy():
-    assert (ROOT / "src/vla_shield/random_policy.py").is_file(), "Missing root random policy"
-    from vla_shield.random_policy import RandomPolicy
+    assert (ROOT / "harness/random_policy.py").is_file(), "Missing root random policy"
+    from harness.random_policy import RandomPolicy
 
     return RandomPolicy()
 

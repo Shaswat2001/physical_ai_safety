@@ -9,8 +9,8 @@ import rlmesh.adapters as adapt
 from rlmesh.numpy import Model
 from rlmesh.recorder import Recorder
 
-from vla_shield.record import StepLog
-from vla_shield.shield import Shield
+from harness.record import StepLog
+from harness.shield import Shield
 
 def label(address):
     return re.sub(r"#[^/]*", "", str(address))
@@ -51,7 +51,7 @@ def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=(), executi
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="python -m vla_shield.eval")
+    parser = argparse.ArgumentParser(prog="python -m harness.eval")
     parser.add_argument("--env", default=os.environ.get("RLMESH_ENV_ADDRESS"))
     parser.add_argument("--model", default=os.environ.get("RLMESH_MODEL_ADDRESS"))
     parser.add_argument("--episodes", type=int, default=1)

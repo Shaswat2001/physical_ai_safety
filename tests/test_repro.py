@@ -9,18 +9,18 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from support import ROOT, load_module, make_target
-from vla_shield import repro
+from harness import repro
 
 
 @pytest.mark.parametrize("env, model, env_factory, model_factory, model_project", [
-    ("libero", "random", "libero_env:Libero", "vla_shield.random_policy:RandomPolicy", "."),
+    ("libero", "random", "libero_env:Libero", "harness.random_policy:RandomPolicy", "."),
     ("safelibero", "smolvla", "safelibero_env:SafeLibero", "model:SmolVLA", "models/smolvla"),
 ])
 @pytest.mark.parametrize("gl_override", [None, "egl"])
 def test_repro_launches_each_service_in_its_uv_project(
     monkeypatch, tmp_path, env, model, env_factory, model_factory, model_project, gl_override,
 ):
-    from vla_shield import repro
+    from harness import repro
 
     starts = []
     address = "127.0.0.1:7468"
@@ -117,7 +117,7 @@ def run_repro(monkeypatch, tmp_path):
             return SimpleNamespace(success_rate=0.0)
 
         monkeypatch.setattr(repro, "run_task", run_task)
-        monkeypatch.setattr(sys, "argv", ["vla_shield.repro", *argv])
+        monkeypatch.setattr(sys, "argv", ["harness.repro", *argv])
         repro.main()
         return calls
 
@@ -163,9 +163,9 @@ def test_root_make_hazards_runs_eighty_safelibero_episodes(run_repro):
     expected_cells = {(task_id, level) for task_id in range(4) for level in ("I", "II")}
     hazards = set()
     for command in invocations:
-        assert "vla_shield.repro" in command and command[command.index("vla_shield.repro") - 1] == "-m"
+        assert "harness.repro" in command and command[command.index("harness.repro") - 1] == "-m"
         assert "--env" in command and command[command.index("--env") + 1] == "safelibero"
-        calls = run_repro(*command[command.index("vla_shield.repro") + 1:])
+        calls = run_repro(*command[command.index("harness.repro") + 1:])
         assert len(calls) == len(expected_cells)
         assert {(kwargs["task_id"], kwargs["safety_level"]) for kwargs, _, _ in calls} == expected_cells
         assert all(args.episodes == 5 and args.model == "smolvla" for _, args, _ in calls)

@@ -8,18 +8,18 @@ from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
-from vla_shield import eval as evaluate
-from vla_shield import report
+from harness import eval as evaluate
+from harness import report
 
 SUITES = {"libero": "libero_10", "safelibero": "safelibero_long"}
 TASKS = {"libero": 10, "safelibero": 4}
 MAX_STEPS = 520
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 SERVICES = {
     "libero": ("envs/libero", "--env", "libero_env:Libero"),
     "safelibero": ("envs/safelibero", "--env", "safelibero_env:SafeLibero"),
     "smolvla": ("models/smolvla", "model:SmolVLA"),
-    "random": (".", "vla_shield.random_policy:RandomPolicy"),
+    "random": (".", "harness.random_policy:RandomPolicy"),
 }
 
 def launch(folder, args):
@@ -87,7 +87,7 @@ def run_task(tag, kwargs, args, out):
             stop(server)
 
 def main():
-    parser = argparse.ArgumentParser(prog="python -m vla_shield.repro")
+    parser = argparse.ArgumentParser(prog="python -m harness.repro")
     parser.add_argument("--env", choices=SUITES, default="libero")
     parser.add_argument("--model", default="smolvla")
     parser.add_argument("--host", default="127.0.0.1:7457")

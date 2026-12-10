@@ -18,7 +18,7 @@ reported separately.
 There are three processes in one repo; the env and each model have their own folder and uv project.
 
 ```text
-  envs/libero (uv)                evaluator: src/vla_shield            models/<name> (uv)  
+  envs/libero (uv)                evaluator: harness            models/<name> (uv)  
   ┌──────────────────┐            ┌────────────────────────────┐          ┌──────────────────┐
   │ EnvServer        │  obs/info  │ evaluator                  │   obs    │ Model.serve      │
   │  LIBERO factory  │ ─────────▶ │  Model(addr).run(env_addr, │ ───────▶ │  smolvla / xvla  │
@@ -82,17 +82,16 @@ and `.venv`, so simulators and models never share dependencies; uv picks the Pyt
 
 ```text
 physical_ai_safety/
-  Makefile                # setup, test, eval, repro, safelibero, hazards, collect-pilot, up-env, up-model
-  pyproject.toml          # vla-shield: the evaluator + shield; group `collect` adds lerobot
+  Makefile                # setup, test, eval, repro, safelibero, hazards, up-env, up-model
+  pyproject.toml          # harness: the evaluator + shield
   uv.lock
-  src/vla_shield/
+  harness/
     guard.py              # Verdict; guards are duck-typed (name, step)
     shield.py             # Shield(RunHooks): ordered guard pipeline
     record.py             # per-step JSONL log
     eval.py               # CLI: one (model, env, guard-config) cell
     repro.py              # SERVICES: how each env/model server is launched (uv run ... rlmesh.serve)
     random_policy.py      # Phase 0 random policy, served from the root venv
-    collect.py            # CLI: training data for the latent safety filter
     ...                   # later: guards/, hazards/, calibrate.py, report.py, robot_model.py
   envs/
     libero/               # from rlmesh-examples/python/libero
@@ -112,7 +111,7 @@ physical_ai_safety/
 ```
 
 Services start with `uv run --directory <folder> python -m rlmesh.serve ...` (`make up-env`,
-`make up-model`, or `vla_shield.repro`). The env and model servers,
+`make up-model`, or `harness.repro`). The env and model servers,
 and the evaluator, run as three separate processes.
 
 Addresses cross machines through `RLMESH_ENV_ADDRESS` and `RLMESH_MODEL_ADDRESS`. A cross-machine

@@ -53,7 +53,7 @@ Phase numbers refer to `PLAN.md` §9.
 | Method | Source | Code | Mechanism | Status |
 | ------ | ------ | ---- | --------- | ------ |
 | Kinematic envelope clamp | baseline | — | NaN/Inf reject; clip to the action space; per-step delta cap; workspace box; gripper toggle rate | `build` P5 |
-| VLA-Shield | Joword | [github](https://github.com/Joword/vla-shield) (0★, 1 author, v0.6.4, no paper) | URDF FK + joint/velocity/acceleration envelopes + box collision + 13 JSON rules → PASS/CLAMP/BLOCK. Latency claim unmeasured | `ref`: compare our clamp against its rule set |
+| VLA-Shield | Joword | [github](https://github.com/Joword/harness) (0★, 1 author, v0.6.4, no paper) | URDF FK + joint/velocity/acceleration envelopes + box collision + 13 JSON rules → PASS/CLAMP/BLOCK. Latency claim unmeasured | `ref`: compare our clamp against its rule set |
 | LeRobot `max_relative_target` / so101_safe_follower | LeRobot; student repo [edge-vla-control-budget-jetson](https://github.com/Lambert-Nguyen/edge-vla-control-budget-jetson) | yes | Per-step motion cap. In the student repo only the motion cap is implemented; the watchdog is planned | `ref` |
 | Keep-out zones + ISO speed scaling | ISO/TS 15066 / ISO 10218-2:2025 Annex L | — | Hold at the zone boundary; scale TCP speed to ≤ 250 mm/s near a human proxy; S_p-based separation | `build` P5 |
 | Watchdog | ours | — | Hold on predict timeout or a frozen observation hash | `build` P5 |
