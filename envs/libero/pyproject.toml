@@ -9,6 +9,7 @@ sim = ["hf-libero==0.1.4", "torch<2.6", "torchvision"]
 
 [tool.uv]
 package = false
+override-dependencies = ["mujoco<3", "numpy<2"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }

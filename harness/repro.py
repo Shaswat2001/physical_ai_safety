@@ -27,7 +27,7 @@ def launch(folder, args):
     name, target = next((name, target) for name, (path, *target) in SERVICES.items() if ROOT / path == folder)
     command = ["uv", "run", "--no-sync", "--directory", str(folder), "python", "-m", "rlmesh.serve", *target, *args]
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
-    return command, {**env, "LIBERO_CONFIG_PATH": str(folder / ".libero"), "RLMESH_ADDRESS": "127.0.0.1:7447", "RLMESH_NAME": name}
+    return command, {**env, "LIBERO_CONFIG_PATH": str(folder / ".libero"), "DYLD_FALLBACK_FRAMEWORK_PATH": "/System/Library/Frameworks", "RLMESH_ADDRESS": "127.0.0.1:7447", "RLMESH_NAME": name}
 
 def serve(folder, args, log_path):
     command, env = launch(folder, args)

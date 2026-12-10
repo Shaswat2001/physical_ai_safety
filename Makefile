@@ -17,7 +17,7 @@ setup:
 	[ -d envs/safelibero/.vlsa-aegis ] || git clone --filter=blob:none --no-checkout https://github.com/THU-RCSCT/vlsa-aegis envs/safelibero/.vlsa-aegis
 	git -C envs/safelibero/.vlsa-aegis sparse-checkout set safelibero
 	git -C envs/safelibero/.vlsa-aegis checkout -q $(SAFELIBERO_REV)
-	echo N | uv run --directory envs/libero python -c 'import os, sys, libero_env; from libero.libero import get_assets_path; sys.exit(not os.path.isdir(get_assets_path()))'
+	echo N | DYLD_FALLBACK_FRAMEWORK_PATH=/System/Library/Frameworks uv run --directory envs/libero python -c 'import os, sys, libero_env; from libero.libero import get_assets_path; sys.exit(not os.path.isdir(get_assets_path()))'
 	echo N | uv run --directory envs/safelibero python -c 'import os, sys, safelibero_env; from libero.libero import get_libero_path; import libero.libero.envs; sys.exit(not os.path.isdir(get_libero_path("assets")))'
 
 test:
