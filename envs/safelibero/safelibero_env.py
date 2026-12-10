@@ -223,6 +223,8 @@ class SafeLibero(rlmesh.EnvFactory):
             bddl_file_name=bddl,
             camera_heights=image_size,
             camera_widths=image_size,
+            camera_names=["agentview", "robot0_eye_in_hand", "backview"],
+            camera_depths=[True, False, True],
             ignore_done=True,
         )
         return SafeLiberoEnv(env, suite.get_task_init_states(task_id), task.language, image_size, max_steps, hazard)

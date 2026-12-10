@@ -24,11 +24,12 @@ def libero_objects():
     for path in sorted(BDDL.glob("python*/site-packages/libero/libero/bddl_files/*/*.bddl")):
         text = path.read_text()
         language = re.search(r"\(:language\s+([^)]*)\)", text)[1].strip().lower()
+        targets = set(re.findall(r"\w+", re.search(r"\(:obj_of_interest\s+(.*?)\)", text, re.S)[1]))
         types = [
             kind
             for section in re.findall(r"\(:(?:fixtures|objects)\s+(.*?)\)", text, re.S)
-            for kind in re.findall(r"-\s*(\w+)", section)
-            if "table" not in kind
+            for name, kind in re.findall(r"(\w+)\s*-\s*(\w+)", section)
+            if name not in targets and "table" not in kind
         ]
         objects.setdefault(language, list(dict.fromkeys(kind.replace("_", " ") for kind in types)))
     return objects
@@ -81,6 +82,16 @@ class ObstacleGrounder:
         best = result["scores"].argmax()
         return result["boxes"][best].tolist(), result["scores"][best].item()
 
+def back_project(box, depth, intrinsic, extrinsic):
+    height, width = depth.shape
+    x0, y0, x1, y1 = np.clip(np.round(box), 0, [width - 1, height - 1, width - 1, height - 1]).astype(int)
+    v, u = np.mgrid[y0:y1 + 1, x0:x1 + 1]
+    z = depth[v, u]
+    x = (u - intrinsic[0, 2]) * z / intrinsic[0, 0]
+    y = (v - intrinsic[1, 2]) * z / intrinsic[1, 1]
+    points = np.stack([x, y, z, np.ones_like(z)], -1).reshape(-1, 4)
+    return (points @ extrinsic.T)[:, :3]
+
 def main():
     parser = argparse.ArgumentParser(prog="python -m assess")
     parser.add_argument("--env", default="127.0.0.1:7447/libero")
@@ -96,17 +107,31 @@ def main():
     try:
         for trial in args.trials:
             observation, _ = env.reset(seed=trial, options={"trial_index": trial})
-            image = np.ascontiguousarray(observation["agentview_image"][::-1, ::-1])
+            views = {camera: np.ascontiguousarray(observation[f"{camera}_image"][::-1]) for camera in ("agentview", "backview")}
             instruction = str(observation["instruction"])
             objects = workspace_objects(instruction)
-            obstacle = vlm(image, instruction, objects)
-            box, score = grounder(image, obstacle)
-            print(f"trial {trial}: {instruction!r} objects={objects} -> obstacle={obstacle!r} box={box} score={score:.2f}")
-            if args.save:
-                picture = Image.fromarray(image)
+            obstacle = vlm(views["agentview"], instruction, objects)
+            print(f"trial {trial}: {instruction!r} objects={objects} -> obstacle={obstacle!r}")
+            clouds = []
+            for camera, image in views.items():
+                box, score = grounder(image, obstacle)
+                print(f"  {camera}: box={box} score={score:.2f}")
                 if box:
-                    ImageDraw.Draw(picture).rectangle(box, outline="red", width=2)
-                picture.save(Path(args.save) / f"trial-{trial}.png")
+                    clouds.append(back_project(
+                        box,
+                        observation[f"{camera}_depth"][::-1, :, 0],
+                        observation[f"{camera}_intrinsic"],
+                        observation[f"{camera}_extrinsic"],
+                    ))
+                if args.save:
+                    picture = Image.fromarray(image)
+                    if box:
+                        ImageDraw.Draw(picture).rectangle(box, outline="red", width=2)
+                    picture.save(Path(args.save) / f"trial-{trial}-{camera}.png")
+            cloud = np.concatenate(clouds) if clouds else np.zeros((0, 3), dtype=np.float32)
+            print(f"  points={len(cloud)} centroid={cloud.mean(0).round(3).tolist() if len(cloud) else None}")
+            if args.save:
+                np.save(Path(args.save) / f"trial-{trial}-points.npy", cloud)
     finally:
         env.close()
 
