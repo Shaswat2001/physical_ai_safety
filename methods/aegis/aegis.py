@@ -3,7 +3,9 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
+import rlmesh.adapters as adapt
 from rlmesh import RunHooks
+from rlmesh.recorder import Recorder
 from rlmesh.numpy import Model, RemoteEnv
 
 from control import SafetyController, end_effector_ellipsoid
@@ -43,7 +45,7 @@ class Aegis(RunHooks):
             result = self.assess(observation)
             report(self.trial, observation, result, self.save)
             self.controller = SafetyController(result["ellipsoid"], self.rotation) if result["ellipsoid"] else None
-            self.lowest = np.inf
+            self.lowest, self.collided, self.active = np.inf, False, 0
         self.observation = observation
 
     def transform_action(self, action, *, episode, step):
@@ -51,10 +53,14 @@ class Aegis(RunHooks):
             return None
         safe = self.controller(action, self.observation["robot0_eef_pos"], self.observation["robot0_eef_quat"])
         self.lowest = min(self.lowest, self.controller.h)
+        self.active += self.controller.active
         return safe.astype(np.float32)
 
+    def on_step(self, event):
+        self.collided |= bool((event.info.get("safety") or {}).get("safelibero_collide"))
+
     def on_episode_end(self, result):
-        print(f"  success={result.success} steps={result.steps} min_h={self.lowest:.4f}")
+        print(f"  success={result.success} steps={result.steps} min_h={self.lowest:.4f} filtered_steps={self.active} collided={self.collided}")
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m aegis")
@@ -68,13 +74,21 @@ def main():
     parser.add_argument("--policy")
     parser.add_argument("--translational", action="store_true")
     parser.add_argument("--max-steps", type=int)
+    parser.add_argument("--video")
     args = parser.parse_args()
     assess = SafetyAssessment(ObstacleVLM(args.model, args.device), ObstacleGrounder(args.grounder, args.device), args.objects)
     if args.policy:
         hooks, policy = Aegis(assess, not args.translational, args.save), Model(args.policy)
-        for trial in args.trials:
-            hooks.trial = trial
-            policy.run(args.env, seeds=[trial], episodes=1, max_episode_steps=args.max_steps, hooks=[hooks], trial_index_base=trial)
+        recorder = Recorder() if args.video else None
+        try:
+            for trial in args.trials:
+                hooks.trial = trial
+                extra = [recorder.capture(env=args.env, model=args.policy, cameras=[adapt.IMAGE_PRIMARY])] if recorder else []
+                policy.run(args.env, seeds=[trial], episodes=1, max_episode_steps=args.max_steps, hooks=[hooks, *extra], trial_index_base=trial, execution_horizon=1)
+        finally:
+            if recorder:
+                with recorder:
+                    recorder.export(Path(args.video))
         return
     env = RemoteEnv(args.env)
     try:

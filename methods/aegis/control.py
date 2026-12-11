@@ -51,5 +51,5 @@ class SafetyController:
         projection = np.eye(3) - np.outer(self.direction, self.direction)
         self.direction += DT * projection @ safe[6:]
         self.direction /= np.linalg.norm(self.direction)
-        self.h = h
+        self.h, self.active = h, slack < 0
         return np.concatenate([safe[:6], action[6:]])
