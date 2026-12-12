@@ -11,8 +11,8 @@ IMAGES = ("agentview_image", "robot0_eye_in_hand_image")
 KEYS = (*IMAGES, "state", "action")
 FAST = ("state_encoder", "action_encoder", "position", "time")
 
-def load(root):
-    return [{key: np.load(path / f"{key}.npy", mmap_mode="r") for key in KEYS} for path in sorted(Path(root).iterdir()) if path.is_dir()]
+def load(root, keys=KEYS):
+    return [{key: np.load(path / f"{key}.npy", mmap_mode="r") for key in keys} for path in sorted(Path(root).iterdir()) if path.is_dir()]
 
 def windows(episodes):
     return [(index, start) for index, episode in enumerate(episodes) for start in range(len(episode["action"]) - HISTORY)]
