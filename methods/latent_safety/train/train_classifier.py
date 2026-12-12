@@ -9,11 +9,10 @@ from train.train_world_model import IMAGES, load
 from classifier import FailureClassifier
 from world_model import Encoder
 
-DELTA = 0.75
 
-def margin_loss(value, failure):
+def margin_loss(value, failure, delta):
     terms = ((-1, value[~failure]), (1, value[failure]))
-    return sum(F.relu(DELTA + sign * part).mean() for sign, part in terms if len(part))
+    return sum(F.relu(delta + sign * part).mean() for sign, part in terms if len(part))
 
 def sample(episodes, frames, size, encoder, device):
     picks = [frames[i] for i in np.random.randint(len(frames), size=size)]
@@ -27,6 +26,7 @@ def main():
     parser.add_argument("--iterations", type=int, default=10000)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--eval-every", type=int, default=1000)
+    parser.add_argument("--delta", type=float, default=0.75)
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
@@ -46,7 +46,7 @@ def main():
     for iteration in range(1, args.iterations + 1):
         classifier.train()
         front, wrist, failure = sample(train, train_frames, args.batch_size, encoder, device)
-        loss = margin_loss(classifier(front, wrist), failure)
+        loss = margin_loss(classifier(front, wrist), failure, args.delta)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         optimizer.step()
@@ -56,7 +56,7 @@ def main():
                 front, wrist, failure = sample(test, test_frames, args.batch_size, encoder, device)
                 value = classifier(front, wrist)
             accuracy = ((value < 0) == failure).float().mean()
-            print(f"iteration {iteration} train {loss.item():.4f} test {margin_loss(value, failure).item():.4f} accuracy {accuracy.item():.3f}", flush=True)
+            print(f"iteration {iteration} train {loss.item():.4f} test {margin_loss(value, failure, args.delta).item():.4f} accuracy {accuracy.item():.3f}", flush=True)
             torch.save({"model": classifier.state_dict()}, out)
 
 if __name__ == "__main__":

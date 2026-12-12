@@ -3,6 +3,7 @@ name = "latent-safety-method"
 version = "0.0.0"
 requires-python = "~=3.11.0"
 dependencies = [
+  "rlmesh[numpy]==0.2.0a3",
   "torch==2.10.0",
   "transformers==4.57.1",
   "numpy",
