@@ -195,3 +195,12 @@ def test_being_h05_spec_resolves_on_libero(monkeypatch):
     np.testing.assert_allclose(payload["state.libero_gripper_position"], [[0.03125, -0.03125]])
     assert payload["language.instruction"] == ["pick up the bowl"]
     assert_adapts_to_libero_action(adapter, 7)
+
+
+def test_abot_spec_resolves_on_libero(monkeypatch):
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/abot/model.py", "ABot")
+
+    assert model.native_chunk == 10
+    assert set(payload) == {"image", "wrist_image", "prompt"}
+    assert payload["image"].shape == payload["wrist_image"].shape == (224, 224, 3)
+    assert_adapts_to_libero_action(adapter, 7)

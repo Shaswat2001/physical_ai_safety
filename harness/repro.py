@@ -30,6 +30,7 @@ SERVICES = {
     "evo1": ("models/evo1", "model:Evo1"),
     "evo-depth": ("models/evo-depth", "model:EvoDepth"),
     "being-h05": ("models/being-h05", "model:BeingH05"),
+    "abot": ("models/abot", "model:ABot"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 
