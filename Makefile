@@ -17,6 +17,7 @@ setup:
 	uv sync --directory models/openvla-oft
 	uv sync --directory models/xiaomi-robotics-0
 	uv sync --directory models/rldx
+	uv sync --directory models/gr00t-n1.7
 	uv sync --directory methods/aegis
 	[ -d envs/safelibero/.vlsa-aegis ] || git clone --filter=blob:none --no-checkout https://github.com/THU-RCSCT/vlsa-aegis envs/safelibero/.vlsa-aegis
 	git -C envs/safelibero/.vlsa-aegis sparse-checkout set safelibero

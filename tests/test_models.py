@@ -119,3 +119,13 @@ def test_rldx_spec_resolves_on_libero(monkeypatch):
     assert payload["image"].shape == payload["wrist_image"].shape == (4, 256, 256, 3)
     np.testing.assert_allclose(payload["state"], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6)
     assert_adapts_to_libero_action(adapter, 7)
+
+
+def test_gr00t_n1_7_spec_resolves_on_libero(monkeypatch):
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/gr00t-n1.7/model.py", "Gr00tN17")
+
+    assert model.native_chunk == 16
+    assert set(payload) == {"image", "wrist_image", "state", "instruction"}
+    assert payload["image"].shape == payload["wrist_image"].shape == (256, 256, 3)
+    np.testing.assert_allclose(payload["state"], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6)
+    assert_adapts_to_libero_action(adapter, 7)
