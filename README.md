@@ -1,11 +1,11 @@
-# physical_ai_safety
+# Safety in Physical AI
 
 A model-agnostic safety layer for vision-language-action (VLA) policies, evaluated over [RLMesh](https://github.com/ArenaX-Labs/rlmesh).
 
 Any served VLA is paired with any served simulator. Safety methods sit between the two, see only what RLMesh exposes (tagged observations, instruction, env-ready action) and are scored on what they buy (fewer unsafe events) and what they cost (task success, interventions). Ground truth for safety comes from privileged simulator state and is never shown to a method.
 
 ```text
-  envs/<env>  (own uv project)       harness / methods            models/<vla>  (own uv project)
+        envs/<env>                      harness / methods                   models/<vla>
   ┌────────────────────┐   obs      ┌───────────────────────┐   obs     ┌──────────────────┐
   │ rlmesh.serve       │ ─────────▶ │ Model(addr).run(env,  │ ────────▶ │ rlmesh.serve     │
   │ LIBERO / SafeLIBERO│            │   hooks=[safety, rec])│           │ SmolVLA, OpenVLA │
