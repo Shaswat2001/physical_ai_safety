@@ -1,0 +1,77 @@
+import numpy as np
+import rlmesh.adapters as adapt
+from rlmesh.numpy import Model
+
+CHECKPOINT = "BeingBeyond/Being-H05-2B_libero"
+REVISION = "28b6c610758ee601defa889e04dae43771e5bb85"
+CODE = "BeingBeyond/Being-H"
+CODE_REVISION = "292ef8687c4f0c2870ec2435438ce9e0e443a83c"
+PROMPT = "According to the instruction '{task_description}', what's the micro-step actions in the next {k} steps?"
+
+SPEC = adapt.ModelSpec(
+    input={
+        "state.state": adapt.Concat(
+            adapt.EEF_POS,
+            adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
+            adapt.State(adapt.GRIPPER_POS, dim=2),
+            reshape=(1, 8),
+        ),
+        "state.eef_position": adapt.State(adapt.EEF_POS, reshape=(1, 3)),
+        "state.eef_rotation": adapt.State(adapt.EEF_ROT, encoding="axis_angle", reshape=(1, 3)),
+        "state.libero_gripper_position": adapt.State(adapt.GRIPPER_POS, dim=2, reshape=(1, 2)),
+        "video.top_view": adapt.Image(adapt.IMAGE_PRIMARY, lead_dims=1),
+        "video.wrist_view": adapt.Image(adapt.IMAGE_WRIST, lead_dims=1),
+        "language.instruction": adapt.Text(adapt.INSTRUCTION, container="list"),
+    },
+    output=adapt.Action(
+        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
+        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    ),
+)
+
+
+def fetch_code():
+    import io
+    import tarfile
+    import urllib.request
+    from pathlib import Path
+
+    root = Path.home() / ".cache" / "being-h" / f"Being-H-{CODE_REVISION}"
+    if not root.exists():
+        with urllib.request.urlopen(f"https://github.com/{CODE}/archive/{CODE_REVISION}.tar.gz") as response:
+            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter="data")
+    return root
+
+
+class BeingH05(Model):
+    spec = SPEC
+    native_chunk = 15
+
+    def load(self):
+        import sys
+
+        from huggingface_hub import snapshot_download
+
+        sys.path.insert(0, str(fetch_code() / "Being-H05"))
+        from BeingH.inference.beingh_policy import BeingHPolicy
+
+        self.policy = BeingHPolicy(
+            model_path=snapshot_download(CHECKPOINT, revision=REVISION),
+            data_config_name="libero_nonorm",
+            dataset_name="libero_posttrain",
+            embodiment_tag="libero",
+            instruction_template=PROMPT,
+            max_view_num=-1,
+            use_fixed_view=False,
+            enable_rtc=False,
+        )
+        print(f"being-h05: loaded {CHECKPOINT}@{REVISION[:7]} on {self.policy.device}")
+
+    def predict_chunk(self, observation):
+        action = self.policy.get_action(dict(observation))
+        keys = ("action.eef_position", "action.eef_rotation", "action.gripper_position")
+        return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in keys], axis=-1)
+
+    def predict(self, observation):
+        return self.predict_chunk(observation)[0]

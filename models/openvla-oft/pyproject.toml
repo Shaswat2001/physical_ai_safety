@@ -1,0 +1,21 @@
+[project]
+name = "openvla-oft-model"
+version = "0.0.0"
+requires-python = "~=3.10.0"
+dependencies = [
+    "rlmesh[numpy]==0.2.0a3",
+    "accelerate==1.14.0",
+    "protobuf==5.29.5",
+    "sentencepiece==0.1.99",
+    "timm==0.9.10",
+    "tokenizers==0.19.1",
+    "torch==2.8.0",
+    "torchvision==0.23.0",
+    "transformers",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+transformers = { git = "https://github.com/moojink/transformers-openvla-oft.git", rev = "bc339d9ad707454c0c115970db43c260067c61ab" }

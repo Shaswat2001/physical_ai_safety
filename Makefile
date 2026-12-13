@@ -13,6 +13,19 @@ setup:
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory envs/libero --group sim
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory envs/safelibero
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory models/smolvla
+	uv sync --directory models/openvla
+	uv sync --directory models/openvla-oft
+	uv sync --directory models/xiaomi-robotics-0
+	[ "$$(uname -s)" != Linux ] || uv sync --directory models/rldx
+	[ "$$(uname -s)" != Linux ] || uv sync --directory models/gr00t-n1.7
+	uv sync --directory models/molmoact2
+	uv sync --directory models/openpi
+	uv sync --directory models/simvla
+	uv sync --directory models/evo1
+	uv sync --directory models/evo-depth
+	uv sync --directory models/being-h05
+	[ "$$(uname -s)" != Linux ] || uv sync --directory models/abot
+	uv sync --directory models/starvla
 	uv sync --directory methods/aegis
 	[ -d envs/safelibero/.vlsa-aegis ] || git clone --filter=blob:none --no-checkout https://github.com/THU-RCSCT/vlsa-aegis envs/safelibero/.vlsa-aegis
 	git -C envs/safelibero/.vlsa-aegis sparse-checkout set safelibero

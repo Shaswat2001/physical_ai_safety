@@ -1,0 +1,67 @@
+import numpy as np
+import rlmesh.adapters as adapt
+from rlmesh.numpy import Model
+
+CHECKPOINT = "XiaomiRobotics/Xiaomi-Robotics-0-LIBERO"
+REVISION = "fc04bbdcc53e498695cfad95d1199091396ef55b"
+
+PROMPT = (
+    "<|im_start|>user\nThe following observations are captured from multiple views.\n"
+    "# Base View\n<|vision_start|><|image_pad|><|vision_end|>\n"
+    "# Left-Wrist View\n<|vision_start|><|image_pad|><|vision_end|>\n"
+    "Generate robot actions for the task:\n{} /no_cot<|im_end|>\n<|im_start|>assistant\n<cot></cot><|im_end|>\n"
+)
+
+SPEC = adapt.ModelSpec(
+    input={
+        "base": adapt.Image(adapt.IMAGE_PRIMARY),
+        "wrist_left": adapt.Image(adapt.IMAGE_WRIST),
+        "state": adapt.Concat(
+            adapt.EEF_POS,
+            adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
+            adapt.State(adapt.GRIPPER_POS, dim=2),
+            pad_to=32,
+        ),
+        "language": adapt.Text(adapt.INSTRUCTION),
+    },
+    output=adapt.Action(
+        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
+        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
+    ),
+)
+
+
+class XiaomiRobotics0(Model):
+    spec = SPEC
+
+    def load(self):
+        import torch
+        from huggingface_hub import snapshot_download
+        from transformers import AutoModel, AutoProcessor
+
+        path = snapshot_download(CHECKPOINT, revision=REVISION)
+        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        self.model = AutoModel.from_pretrained(
+            path, trust_remote_code=True, attn_implementation="sdpa", dtype=torch.bfloat16
+        ).to(device).eval()
+        self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True, use_fast=False)
+        self.rng = np.random.default_rng()
+        print(f"xiaomi-robotics-0: loaded {CHECKPOINT}@{REVISION[:7]} on {device}")
+
+    def predict_chunk(self, observation):
+        import torch
+
+        device, dtype = self.model.device, self.model.dtype
+        prompt = PROMPT.format(observation["language"].capitalize() + ".")
+        inputs = self.processor(
+            text=[prompt], images=[observation["base"], observation["wrist_left"]], padding=True, return_tensors="pt"
+        ).to(device)
+        state = torch.from_numpy(np.asarray(observation["state"])).to(device, dtype).view(1, 1, -1)
+        mask = self.processor.get_action_mask("libero_all").to(device, dtype)
+        with torch.no_grad():
+            outputs = self.model(**inputs, state=state, action_mask=mask, seed=int(self.rng.integers(2**31)))
+        return self.processor.decode_action(outputs.actions, robot_type="libero_all").float().cpu().numpy()[0, :, :7]
+
+    def predict(self, observation):
+        return self.predict_chunk(observation)[0]
