@@ -24,6 +24,7 @@ SERVICES = {
     "xiaomi-robotics-0": ("models/xiaomi-robotics-0", "model:XiaomiRobotics0"),
     "rldx": ("models/rldx", "model:RLDX"),
     "gr00t-n1.7": ("models/gr00t-n1.7", "model:Gr00tN17"),
+    "molmoact2": ("models/molmoact2", "model:MolmoAct2"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 
