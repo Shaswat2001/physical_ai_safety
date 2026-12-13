@@ -110,3 +110,12 @@ def test_xiaomi_robotics_0_spec_resolves_on_libero(monkeypatch):
     np.testing.assert_allclose(payload["state"][:8], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6)
     assert not payload["state"][8:].any()
     assert_adapts_to_libero_action(adapter, 7)
+
+
+def test_rldx_spec_resolves_on_libero(monkeypatch):
+    _, adapter, payload = resolve_on_libero(monkeypatch, "models/rldx/model.py", "RLDX")
+
+    assert set(payload) == {"image", "wrist_image", "state", "prompt"}
+    assert payload["image"].shape == payload["wrist_image"].shape == (4, 256, 256, 3)
+    np.testing.assert_allclose(payload["state"], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6)
+    assert_adapts_to_libero_action(adapter, 7)
