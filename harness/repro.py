@@ -28,6 +28,7 @@ SERVICES = {
     "openpi": ("models/openpi", "model:OpenPI"),
     "simvla": ("models/simvla", "model:SimVLA"),
     "evo1": ("models/evo1", "model:Evo1"),
+    "evo-depth": ("models/evo-depth", "model:EvoDepth"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 
