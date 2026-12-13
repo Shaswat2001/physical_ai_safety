@@ -45,6 +45,7 @@ def test_uv_projects_and_rlmesh_pins():
         "methods/aegis": "~=3.11.0",
         "methods/latent_safety": "~=3.11.0",
         "models/openvla": "~=3.10.0",
+        "models/openvla-oft": "~=3.10.0",
     }
     files = repo_files()
     configs = {path.parent.relative_to(ROOT).as_posix() for path in files if path.name == "pyproject.toml"}
@@ -150,7 +151,7 @@ def test_root_make_setup_syncs_all_projects_and_checks_assets():
         _, prerequisite = make_target(dependency)
         recipe += prerequisite
     syncs = [line for line in recipe.splitlines() if re.search(r"\bsync\b", line)]
-    for project in ("envs/libero", "envs/safelibero", "models/smolvla", "models/openvla"):
+    for project in ("envs/libero", "envs/safelibero", "models/smolvla", "models/openvla", "models/openvla-oft"):
         assert any(re.search(rf"\b{project}(?:[/\s'\"]|$)", line) for line in syncs), project
     assert re.search(r"\bclone\b.*\.vlsa-aegis", recipe)
     assert re.search(r"\bsparse-checkout\b.*\bsafelibero\b", recipe)
