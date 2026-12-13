@@ -26,6 +26,7 @@ SERVICES = {
     "gr00t-n1.7": ("models/gr00t-n1.7", "model:Gr00tN17"),
     "molmoact2": ("models/molmoact2", "model:MolmoAct2"),
     "openpi": ("models/openpi", "model:OpenPI"),
+    "simvla": ("models/simvla", "model:SimVLA"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 

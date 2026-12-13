@@ -150,3 +150,13 @@ def test_openpi_spec_resolves_on_libero(monkeypatch):
         payload["observation/state"], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6
     )
     assert_adapts_to_libero_action(adapter, 7)
+
+
+def test_simvla_spec_resolves_on_libero(monkeypatch):
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/simvla/model.py", "SimVLA")
+
+    assert model.native_chunk == 10
+    assert set(payload) == {"image", "wrist_image", "state", "prompt"}
+    assert payload["image"].shape == payload["wrist_image"].shape == (224, 224, 3)
+    np.testing.assert_allclose(payload["state"], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6)
+    assert_adapts_to_libero_action(adapter, 7)
