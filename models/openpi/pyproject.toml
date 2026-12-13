@@ -1,0 +1,11 @@
+[project]
+name = "openpi-model"
+version = "0.0.0"
+requires-python = "~=3.11.0"
+dependencies = ["rlmesh[numpy]==0.2.0a3", "openpi"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+openpi = { git = "https://github.com/Physical-Intelligence/openpi.git", rev = "15a9616a00943ada6c20a0f158e3adb39df2ccac" }
