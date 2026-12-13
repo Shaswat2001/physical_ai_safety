@@ -19,6 +19,7 @@ SERVICES = {
     "libero": ("envs/libero", "--env", "libero_env:Libero"),
     "safelibero": ("envs/safelibero", "--env", "safelibero_env:SafeLibero"),
     "smolvla": ("models/smolvla", "model:SmolVLA"),
+    "openvla": ("models/openvla", "model:OpenVLA"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 
