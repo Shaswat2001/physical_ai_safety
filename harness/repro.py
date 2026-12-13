@@ -21,6 +21,7 @@ SERVICES = {
     "smolvla": ("models/smolvla", "model:SmolVLA"),
     "openvla": ("models/openvla", "model:OpenVLA"),
     "openvla-oft": ("models/openvla-oft", "model:OpenVLAOFT"),
+    "xiaomi-robotics-0": ("models/xiaomi-robotics-0", "model:XiaomiRobotics0"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 

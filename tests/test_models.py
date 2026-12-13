@@ -99,3 +99,14 @@ def test_openvla_oft_spec_resolves_on_libero(monkeypatch):
     assert payload["image"].shape == payload["wrist_image"].shape == (224, 224, 3)
     np.testing.assert_allclose(payload["state"], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6)
     assert_adapts_to_libero_action(adapter, 7)
+
+
+def test_xiaomi_robotics_0_spec_resolves_on_libero(monkeypatch):
+    _, adapter, payload = resolve_on_libero(monkeypatch, "models/xiaomi-robotics-0/model.py", "XiaomiRobotics0")
+
+    assert set(payload) == {"base", "wrist_left", "state", "language"}
+    assert payload["base"].shape == payload["wrist_left"].shape == (256, 256, 3)
+    assert payload["state"].shape == (32,)
+    np.testing.assert_allclose(payload["state"][:8], [0.125, 0.25, 0.5, 0, 0, np.pi / 2, 0.03125, -0.03125], atol=1e-6)
+    assert not payload["state"][8:].any()
+    assert_adapts_to_libero_action(adapter, 7)
