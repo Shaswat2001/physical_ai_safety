@@ -29,6 +29,7 @@ SERVICES = {
     "simvla": ("models/simvla", "model:SimVLA"),
     "evo1": ("models/evo1", "model:Evo1"),
     "evo-depth": ("models/evo-depth", "model:EvoDepth"),
+    "being-h05": ("models/being-h05", "model:BeingH05"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 
