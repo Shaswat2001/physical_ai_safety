@@ -31,6 +31,7 @@ SERVICES = {
     "evo-depth": ("models/evo-depth", "model:EvoDepth"),
     "being-h05": ("models/being-h05", "model:BeingH05"),
     "abot": ("models/abot", "model:ABot"),
+    "starvla": ("models/starvla", "model:StarVLA"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 

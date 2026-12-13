@@ -204,3 +204,12 @@ def test_abot_spec_resolves_on_libero(monkeypatch):
     assert set(payload) == {"image", "wrist_image", "prompt"}
     assert payload["image"].shape == payload["wrist_image"].shape == (224, 224, 3)
     assert_adapts_to_libero_action(adapter, 7)
+
+
+def test_starvla_spec_resolves_on_libero(monkeypatch):
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/starvla/model.py", "StarVLA")
+
+    assert model.native_chunk == 8
+    assert set(payload) == {"image", "wrist_image", "prompt"}
+    assert payload["image"].shape == payload["wrist_image"].shape == (224, 224, 3)
+    assert_adapts_to_libero_action(adapter, 7)
