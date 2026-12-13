@@ -27,6 +27,7 @@ SERVICES = {
     "molmoact2": ("models/molmoact2", "model:MolmoAct2"),
     "openpi": ("models/openpi", "model:OpenPI"),
     "simvla": ("models/simvla", "model:SimVLA"),
+    "evo1": ("models/evo1", "model:Evo1"),
     "random": (".", "harness.random_policy:RandomPolicy"),
 }
 
