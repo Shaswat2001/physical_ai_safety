@@ -29,7 +29,7 @@ def test_repro_launches_each_service_in_its_uv_project(
         task.update(safety_level="I", hazard="none")
     name = f"{env}-{task['task_suite']}-2"
     args = SimpleNamespace(
-        env=env, model=model, host=address, episodes=1, seed=0, execution_horizon=1, video=False,
+        env=env, model=model, host=address, episodes=1, seed=0, execution_horizon=1, video=False, collect=None,
     )
 
     def popen(command, *, stdout, **options):

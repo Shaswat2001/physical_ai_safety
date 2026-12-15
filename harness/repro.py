@@ -10,6 +10,7 @@ from pathlib import Path
 
 from harness import eval as evaluate
 from harness import report
+from harness.collect import Collector
 
 SUITES = {"libero": "libero_10", "safelibero": "safelibero_long"}
 TASKS = {"libero": 10, "safelibero": 4}
@@ -94,6 +95,7 @@ def run_task(tag, kwargs, args, out):
             out=out / f"task-{tag}",
             execution_horizon=args.execution_horizon,
             video=args.video,
+            hooks=[Collector(Path(args.collect) / f"task-{tag}")] if args.collect else [],
         )
     finally:
         for server in reversed(servers):
@@ -111,6 +113,7 @@ def main():
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
     parser.add_argument("--hazard", choices=["none", "keepout"], default="none")
     parser.add_argument("--video", action="store_true")
+    parser.add_argument("--collect")
     parser.add_argument("--out")
     parser.add_argument("--up", choices=SERVICES)
     args = parser.parse_args()
