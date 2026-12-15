@@ -26,30 +26,6 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `tests/` | Root tests (layout, harness, report, model specs). |
 | `docs/` | Methods catalog, metrics spec, SafeLIBERO baseline and hazards write-ups. |
 
-## Models
-
-All target LIBERO's 7-D action (delta position, axis-angle rotation, gripper). "Mac" means it locks and should load on macOS (MPS or CPU); none besides SmolVLA has been run here yet.
-
-| Model | Folder | Mac |
-| --- | --- | --- |
-| SmolVLA | `models/smolvla` | yes (MPS) |
-| OpenVLA | `models/openvla` | yes |
-| OpenVLA-OFT | `models/openvla-oft` | yes |
-| Xiaomi-Robotics-0 | `models/xiaomi-robotics-0` | yes |
-| MolmoAct2 | `models/molmoact2` | yes |
-| pi05 (openpi) | `models/openpi` | yes (CPU, JAX) |
-| SimVLA | `models/simvla` | yes |
-| Evo-1 | `models/evo1` | yes |
-| EVO-Depth | `models/evo-depth` | yes |
-| Being-H0.5 | `models/being-h05` | CPU |
-| StarVLA | `models/starvla` | yes |
-| RLDX | `models/rldx` | no, Linux + CUDA |
-| GR00T N1.7 | `models/gr00t-n1.7` | no, Linux + CUDA |
-| ABot-M0 | `models/abot` | no, Linux + CUDA |
-| random | `harness/random_policy.py` | yes |
-
-SimVLA, Evo-1, EVO-Depth and Being-H0.5 download their pinned upstream code on first load.
-
 ## Setup and commands
 
 Needs [uv](https://docs.astral.sh/uv/), make and CMake (`brew install cmake`; hf-egl-probe builds from source). uv installs the Python each project asks for.
