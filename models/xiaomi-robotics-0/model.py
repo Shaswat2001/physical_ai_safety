@@ -43,7 +43,7 @@ class XiaomiRobotics0(Model):
         path = snapshot_download(CHECKPOINT, revision=REVISION)
         device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.model = AutoModel.from_pretrained(
-            path, trust_remote_code=True, attn_implementation="sdpa", dtype=torch.bfloat16
+            path, trust_remote_code=True, attn_implementation="eager", dtype=torch.bfloat16
         ).to(device).eval()
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True, use_fast=False)
         self.rng = np.random.default_rng()
