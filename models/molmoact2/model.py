@@ -33,7 +33,7 @@ class MolmoAct2(Model):
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
         path = snapshot_download(CHECKPOINT, revision=REVISION)
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True, extra_special_tokens={})
         self.model = AutoModelForImageTextToText.from_pretrained(
             path, trust_remote_code=True, torch_dtype=torch.float32

@@ -46,7 +46,7 @@ class StarVLA(Model):
         store.mkdir(parents=True)
         (store / "Qwen3-VL-4B-Instruct").symlink_to(snapshot_download(VLM, revision=VLM_REVISION))
         os.chdir(store.parents[1])
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.norm = PolicyNormProcessor(weights)
         self.model = baseframework.from_pretrained(weights).to(torch.bfloat16).to(device).eval()
         print(f"starvla: loaded {CHECKPOINT}@{REVISION[:7]} on {device}")

@@ -28,19 +28,19 @@ class OpenVLA(Model):
         from transformers import AutoModelForVision2Seq, AutoProcessor
 
         path = snapshot_download(CHECKPOINT, revision=REVISION)
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True, code_revision=CODE_REVISION)
         self.model = AutoModelForVision2Seq.from_pretrained(
             path, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, trust_remote_code=True, code_revision=CODE_REVISION
-        ).to(self.device).eval()
-        print(f"openvla: loaded {CHECKPOINT}@{REVISION[:7]} on {self.device}")
+        ).to(self.torch_device).eval()
+        print(f"openvla: loaded {CHECKPOINT}@{REVISION[:7]} on {self.torch_device}")
 
     def predict(self, observation):
         import torch
         from PIL import Image
 
         prompt = f"In: What action should the robot take to {observation['instruction'].lower()}?\nOut:"
-        inputs = self.processor(prompt, Image.fromarray(observation["image"])).to(self.device, dtype=torch.bfloat16)
+        inputs = self.processor(prompt, Image.fromarray(observation["image"])).to(self.torch_device, dtype=torch.bfloat16)
         with torch.inference_mode():
             action = self.model.predict_action(**inputs, unnorm_key="libero_10", do_sample=False)
         return np.asarray(action, dtype=np.float32)

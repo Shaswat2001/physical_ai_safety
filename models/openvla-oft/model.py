@@ -45,24 +45,24 @@ class OpenVLAOFT(Model):
         from heads import L1RegressionActionHead, ProprioProjector
 
         path = Path(snapshot_download(CHECKPOINT, revision=REVISION))
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True)
         self.model = AutoModelForVision2Seq.from_pretrained(
             path, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, trust_remote_code=True
         )
         self.model.vision_backbone.set_num_images_in_input(2)
-        self.model.eval().to(self.device)
+        self.model.eval().to(self.torch_device)
         self.model.norm_stats = json.loads((path / "dataset_statistics.json").read_text())
         self.proprio_stats = self.model.norm_stats[UNNORM_KEY]["proprio"]
 
         def component(module, name):
             state = torch.load(path / f"{name}--150000_checkpoint.pt", weights_only=True)
             module.load_state_dict({key.removeprefix("module."): value for key, value in state.items()})
-            return module.to(torch.bfloat16).to(self.device).eval()
+            return module.to(torch.bfloat16).to(self.torch_device).eval()
 
         self.action_head = component(L1RegressionActionHead(self.model.llm_dim), "action_head")
         self.proprio_projector = component(ProprioProjector(self.model.llm_dim), "proprio_projector")
-        print(f"openvla-oft: loaded {CHECKPOINT}@{REVISION[:7]} on {self.device}")
+        print(f"openvla-oft: loaded {CHECKPOINT}@{REVISION[:7]} on {self.torch_device}")
 
     def predict_chunk(self, observation):
         import torch
@@ -70,7 +70,7 @@ class OpenVLAOFT(Model):
 
         prompt = f"In: What action should the robot take to {observation['instruction'].lower()}?\nOut:"
         primary, wrist = (
-            self.processor(prompt, Image.fromarray(observation[key])).to(self.device, dtype=torch.bfloat16)
+            self.processor(prompt, Image.fromarray(observation[key])).to(self.torch_device, dtype=torch.bfloat16)
             for key in ("image", "wrist_image")
         )
         primary["pixel_values"] = torch.cat([primary["pixel_values"], wrist["pixel_values"]], dim=1)

@@ -61,15 +61,15 @@ class SimVLA(Model):
 
         path = snapshot_download(CHECKPOINT, revision=REVISION)
         vlm = snapshot_download(VLM, revision=VLM_REVISION)
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         config = SmolVLMVLAConfig.from_pretrained(path)
         config.smolvlm_model_path = vlm
-        self.model = SmolVLMVLA.from_pretrained(path, config=config).to(self.device).eval()
+        self.model = SmolVLMVLA.from_pretrained(path, config=config).to(self.torch_device).eval()
         self.model.action_space.load_norm_stats(str(root / "norm_stats" / "libero_norm.json"))
         self.processor = SmolVLMVLAProcessor.from_pretrained(vlm)
         self.processor._image_mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
         self.processor._image_std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
-        print(f"simvla: loaded {CHECKPOINT}@{REVISION[:7]} on {self.device}")
+        print(f"simvla: loaded {CHECKPOINT}@{REVISION[:7]} on {self.torch_device}")
 
     def predict_chunk(self, observation):
         import torch
@@ -77,10 +77,10 @@ class SimVLA(Model):
         inputs = self.processor(images=[[observation["image"], observation["wrist_image"]]], language_instruction=[observation["prompt"]])
         with torch.no_grad():
             actions = self.model.generate_actions(
-                input_ids=inputs["input_ids"].to(self.device),
-                image_input=inputs["image_input"].to(self.device),
-                image_mask=inputs["image_mask"].to(self.device),
-                proprio=torch.tensor(np.asarray(observation["state"])[None], dtype=torch.float32, device=self.device),
+                input_ids=inputs["input_ids"].to(self.torch_device),
+                image_input=inputs["image_input"].to(self.torch_device),
+                image_mask=inputs["image_mask"].to(self.torch_device),
+                proprio=torch.tensor(np.asarray(observation["state"])[None], dtype=torch.float32, device=self.torch_device),
                 steps=10,
             )
         return actions[0].float().cpu().numpy()

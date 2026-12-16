@@ -37,7 +37,7 @@ class SmolVLA(Model):
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
         path = snapshot_download(CHECKPOINT, revision=REVISION)
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         if device == "cpu":
             print("smolvla: MPS unavailable, running on CPU")
         self.policy = SmolVLAPolicy.from_pretrained(path).to(device).eval()

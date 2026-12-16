@@ -41,7 +41,7 @@ class XiaomiRobotics0(Model):
         from transformers import AutoModel, AutoProcessor
 
         path = snapshot_download(CHECKPOINT, revision=REVISION)
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.model = AutoModel.from_pretrained(
             path, trust_remote_code=True, attn_implementation="sdpa", dtype=torch.bfloat16
         ).to(device).eval()
