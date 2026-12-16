@@ -75,7 +75,11 @@ def cells(args):
     if args.env == "libero":
         return [(str(task_id), {"task_suite": suite, "task_id": task_id}) for task_id in tasks]
     if args.env == "safe_robocasa_gr1":
-        return [(f"{task_id}-{args.hazard}", {"task_id": task_id, "hazard": args.hazard}) for task_id in tasks]
+        return [
+            (f"{task_id}-{level}-{args.hazard}", {"task_id": task_id, "safety_level": level, "hazard": args.hazard})
+            for task_id in tasks
+            for level in args.levels
+        ]
     return [
         (f"{task_id}-{level}", {"task_suite": suite, "task_id": task_id, "safety_level": level, "hazard": args.hazard})
         for task_id in tasks
