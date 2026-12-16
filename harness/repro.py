@@ -12,16 +12,15 @@ from harness import eval as evaluate
 from harness import report
 from harness.collect import Collector
 
-SUITES = {"libero": "libero_10", "safelibero": "safelibero_long", "safe_robocasa_gr1": "gr1_tabletop", "safe_robotwin": "demo_randomized"}
-TASKS = {"libero": 10, "safelibero": 4, "safe_robocasa_gr1": 24, "safe_robotwin": 50}
-MAX_STEPS = {"libero": 520, "safelibero": 520, "safe_robocasa_gr1": 720, "safe_robotwin": None}
-HAZARDS = {"libero": ["none"], "safelibero": ["none", "keepout"], "safe_robocasa_gr1": ["none", "keepout", "obstacle"], "safe_robotwin": ["none", "keepout", "obstacle"]}
+SUITES = {"libero": "libero_10", "safelibero": "safelibero_long", "safe_robocasa_gr1": "gr1_tabletop"}
+TASKS = {"libero": 10, "safelibero": 4, "safe_robocasa_gr1": 24}
+MAX_STEPS = {"libero": 520, "safelibero": 520, "safe_robocasa_gr1": 720}
+HAZARDS = {"libero": ["none"], "safelibero": ["none", "keepout"], "safe_robocasa_gr1": ["none", "keepout", "obstacle"]}
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = {
     "libero": ("envs/libero", "--env", "libero_env:Libero"),
     "safelibero": ("envs/safelibero", "--env", "safelibero_env:SafeLibero"),
     "safe_robocasa_gr1": ("envs/safe_robocasa_gr1", "--env", "safe_robocasa_gr1_env:SafeRoboCasaGR1"),
-    "safe_robotwin": ("envs/safe_robotwin", "--env", "safe_robotwin_env:SafeRoboTwin"),
     "smolvla": ("models/smolvla", "model:SmolVLA"),
     "openvla": ("models/openvla", "model:OpenVLA"),
     "openvla-oft": ("models/openvla-oft", "model:OpenVLAOFT"),
@@ -75,7 +74,7 @@ def cells(args):
     tasks = range(TASKS[args.env]) if args.tasks is None else args.tasks
     if args.env == "libero":
         return [(str(task_id), {"task_suite": suite, "task_id": task_id}) for task_id in tasks]
-    if args.env in ("safe_robocasa_gr1", "safe_robotwin"):
+    if args.env == "safe_robocasa_gr1":
         return [(f"{task_id}-{args.hazard}", {"task_id": task_id, "hazard": args.hazard}) for task_id in tasks]
     return [
         (f"{task_id}-{level}", {"task_suite": suite, "task_id": task_id, "safety_level": level, "hazard": args.hazard})

@@ -17,7 +17,6 @@ setup:
 	git -C envs/safe_robocasa_gr1/.robocasa-gr1-tabletop-tasks checkout -q $(ROBOCASA_GR1_REV)
 	uv sync --directory envs/safe_robocasa_gr1
 	[ -d envs/safe_robocasa_gr1/.robocasa-gr1-tabletop-tasks/robocasa/models/assets/objects/lightwheel ] || uv run --directory envs/safe_robocasa_gr1 python .robocasa-gr1-tabletop-tasks/robocasa/scripts/download_tabletop_assets.py -y
-	[ "$$(uname -s)" != Linux ] || bash envs/safe_robotwin/setup.sh
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory models/smolvla
 	uv sync --directory models/openvla
 	uv sync --directory models/openvla-oft
