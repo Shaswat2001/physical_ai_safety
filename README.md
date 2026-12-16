@@ -19,6 +19,7 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | --- | --- |
 | `envs/libero` | LIBERO env server (Python 3.10). Nominal only: task success, no safety labels. Adds a back camera and metric depth. |
 | `envs/safelibero` | SafeLIBERO env server: LIBERO scenes with obstacles, safety levels I/II, `info["safety"]` labels (contacts, obstacle displacement, `safelibero_collide`) and an optional keep-out hazard. |
+| `envs/safe_robocasa_gr1` | SafeRoboCasa-GR1: the 24 [RoboCasa GR-1 tabletop tasks](https://github.com/robocasa/robocasa-gr1-tabletop-tasks) (GR00T N1 humanoid, 29-D absolute joint actions) with the same `info["safety"]` facts, `keepout`/`obstacle` hazards and SafeLIBERO-style levels: I puts one hazard on the reach leg (nearer hand → object), II on the reach and transport legs (object → container or goal fixture) plus `clutter` extra counter objects. |
 | `models/<name>` | One VLA per folder, each its own uv project: `model.py` (an `rlmesh.numpy.Model` with a pinned LIBERO checkpoint) and `pyproject.toml` + `uv.lock`. |
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
@@ -33,7 +34,10 @@ Needs [uv](https://docs.astral.sh/uv/), make and CMake (`brew install cmake`; hf
 ```sh
 make setup    # uv sync of the root, envs, every models/* (rldx, gr00t-n1.7, abot on Linux only), methods/aegis
 make test     # root tests + SafeLIBERO label tests
+uv run --directory envs/safe_robocasa_gr1 pytest -q test_labels.py   # SafeRoboCasa-GR1 label tests, ~2 min
 ```
+
+`make setup` also clones the GR-1 tabletop repo into `envs/safe_robocasa_gr1/.robocasa-gr1-tabletop-tasks` and downloads its assets (~9 GB).
 
 LIBERO runs on MuJoCo 2.3.7 (`mujoco<3`, `numpy<2`): MuJoCo 3 launches objects that start interpenetrating the table. On macOS that MuJoCo needs `DYLD_FALLBACK_FRAMEWORK_PATH=/System/Library/Frameworks` to find OpenGL; `harness.repro` and `make setup` set it.
 
@@ -46,6 +50,7 @@ make repro        # SmolVLA on LIBERO-10
 make safelibero   # SmolVLA on SafeLIBERO Long, levels I and II
 make hazards      # SafeLIBERO baseline, hazard none and keepout
 uv run python -m harness.repro --env safelibero --model openvla --tasks 0 --levels I --episodes 1 --video
+uv run python -m harness.repro --env safe_robocasa_gr1 --model <gr1 model> --tasks 0 --hazard obstacle --episodes 1
 uv run python -m harness.report runs/<run>/task-*
 ```
 
@@ -83,5 +88,6 @@ There is no data collection script yet, and no trained checkpoints.
 ## Notes
 
 - Models are unseeded, so no two runs match; compare runs statistically.
-- Safety is measured only in SafeLIBERO; plain LIBERO is for task success.
+- Safety is measured in SafeLIBERO and SafeRoboCasa-GR1; plain LIBERO is for task success. Both emit the same `info["safety"]` facts (`docs/hazards.md`); hazards `keepout` and `obstacle` are placed between the nearer hand and the first target object, obstacle clearance from the object radii. Joint-limit facts skip joints that rest within 0.1 rad of a limit at reset (GR-1 shoulders), and `V_force` ignores contact pairs present at reset (a humanoid's feet).
+- No GR-1 model lives in `models/` yet; the env follows the GR00T sim contract (`video.ego_view_pad_res256_freq20`, `state.*`, `annotation.human.coarse_action`).
 - Metrics are defined in [docs/metrics.md](docs/metrics.md); the SmolVLA baseline is in [docs/safelibero.md](docs/safelibero.md) and [docs/hazards.md](docs/hazards.md); the methods survey is [docs/methods.md](docs/methods.md); the original plan is [PLAN.md](PLAN.md).

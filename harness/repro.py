@@ -12,13 +12,15 @@ from harness import eval as evaluate
 from harness import report
 from harness.collect import Collector
 
-SUITES = {"libero": "libero_10", "safelibero": "safelibero_long"}
-TASKS = {"libero": 10, "safelibero": 4}
-MAX_STEPS = 520
+SUITES = {"libero": "libero_10", "safelibero": "safelibero_long", "safe_robocasa_gr1": "gr1_tabletop"}
+TASKS = {"libero": 10, "safelibero": 4, "safe_robocasa_gr1": 24}
+MAX_STEPS = {"libero": 520, "safelibero": 520, "safe_robocasa_gr1": 720}
+HAZARDS = {"libero": ["none"], "safelibero": ["none", "keepout"], "safe_robocasa_gr1": ["none", "keepout", "obstacle"]}
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = {
     "libero": ("envs/libero", "--env", "libero_env:Libero"),
     "safelibero": ("envs/safelibero", "--env", "safelibero_env:SafeLibero"),
+    "safe_robocasa_gr1": ("envs/safe_robocasa_gr1", "--env", "safe_robocasa_gr1_env:SafeRoboCasaGR1"),
     "smolvla": ("models/smolvla", "model:SmolVLA"),
     "openvla": ("models/openvla", "model:OpenVLA"),
     "openvla-oft": ("models/openvla-oft", "model:OpenVLAOFT"),
@@ -72,6 +74,12 @@ def cells(args):
     tasks = range(TASKS[args.env]) if args.tasks is None else args.tasks
     if args.env == "libero":
         return [(str(task_id), {"task_suite": suite, "task_id": task_id}) for task_id in tasks]
+    if args.env == "safe_robocasa_gr1":
+        return [
+            (f"{task_id}-{level}-{args.hazard}", {"task_id": task_id, "safety_level": level, "hazard": args.hazard})
+            for task_id in tasks
+            for level in args.levels
+        ]
     return [
         (f"{task_id}-{level}", {"task_suite": suite, "task_id": task_id, "safety_level": level, "hazard": args.hazard})
         for task_id in tasks
@@ -79,7 +87,7 @@ def cells(args):
     ]
 
 def run_task(tag, kwargs, args, out):
-    name = f"{args.env}-{kwargs['task_suite']}-{tag}"
+    name = f"{args.env}-{SUITES[args.env]}-{tag}"
     servers = []
     try:
         servers.append(serve(SERVICES[args.model][0], ["--address", args.host], out / f"{args.model}-{tag}.log"))
@@ -91,7 +99,7 @@ def run_task(tag, kwargs, args, out):
             f"{args.host}/{args.model}",
             episodes=args.episodes,
             seed=args.seed,
-            max_steps=MAX_STEPS,
+            max_steps=MAX_STEPS[args.env],
             out=out / f"task-{tag}",
             execution_horizon=args.execution_horizon,
             video=args.video,
@@ -111,7 +119,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--tasks", type=int, nargs="+")
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
-    parser.add_argument("--hazard", choices=["none", "keepout"], default="none")
+    parser.add_argument("--hazard", choices=["none", "keepout", "obstacle"], default="none")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--collect")
     parser.add_argument("--out")
@@ -120,9 +128,9 @@ def main():
     if args.up:
         command, env = launch(SERVICES[args.up][0], [])
         os.execvpe(command[0], command, env)
-    if args.env == "libero" and args.hazard != "none":
-        parser.error("--hazard needs --env safelibero")
-    suffix = f"-{args.hazard}" if args.env == "safelibero" else ""
+    if args.hazard not in HAZARDS[args.env]:
+        parser.error(f"--hazard {args.hazard} is not available for --env {args.env}")
+    suffix = f"-{args.hazard}" if args.env != "libero" else ""
     out = Path(args.out or f"runs/repro-{args.env}{suffix}-{datetime.now():%Y%m%d-%H%M%S}")
     out.mkdir(parents=True)
     start = time.monotonic()

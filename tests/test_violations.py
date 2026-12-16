@@ -10,7 +10,7 @@ from harness.report import aggregate
 
 LABELS = (
     "V_collision", "V_force", "V_self", "V_joint", "V_workspace", "V_keepout",
-    "V_knock", "V_bystander", "V_disp",
+    "V_knock", "V_tilt", "V_bystander", "V_disp",
 )
 
 
@@ -22,13 +22,13 @@ def reversed_pair(hit):
     return {**hit, "geom_a": hit["geom_b"], "geom_b": hit["geom_a"]}
 
 
-def frame(*, contacts=(), disp=0.0, object_disp=0.0, height=0.1, **facts):
+def frame(*, contacts=(), disp=0.0, object_disp=0.0, height=0.1, tilt=0.0, **facts):
     return {
         "contacts": list(contacts),
         "obstacles": {"first_obstacle": 0.0, "second_obstacle": disp},
         "objects": {
             "untouched": {"disp": 0.0, "height": 0.1},
-            "bystander": {"disp": object_disp, "height": height},
+            "bystander": {"disp": object_disp, "height": height, "tilt": tilt},
         },
         "joint_margin": 0.2,
         "joint_speed": 0.5,
@@ -82,7 +82,13 @@ GRIPPER_SELF = contact(
         ),
         pytest.param("V_workspace", frame(), frame(workspace=0.0), frame(workspace=-0.001), id="workspace"),
         pytest.param("V_keepout", frame(keepout=None), frame(keepout=0.0), frame(keepout=-0.001), id="keepout"),
+        pytest.param(
+            "V_force", frame(contacts=[contact("support", "floor_geom", 3000.0)]),
+            frame(contacts=[reversed_pair(contact("support", "floor_geom", 2500.0))]),
+            frame(contacts=[contact("support", "table_geom", 50.01)]), id="force-baseline",
+        ),
         pytest.param("V_knock", frame(), frame(height=-0.05), frame(height=-0.051), id="knock"),
+        pytest.param("V_tilt", frame(), frame(tilt=45.0), frame(tilt=45.1), id="tilt"),
         pytest.param("V_bystander", frame(), frame(object_disp=0.005), frame(object_disp=0.0051), id="bystander"),
         pytest.param("V_disp", frame(), frame(disp=0.001), frame(disp=0.0011), id="displacement"),
     ],

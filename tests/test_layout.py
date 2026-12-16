@@ -41,6 +41,7 @@ def test_uv_projects_and_rlmesh_pins():
         ".": "~=3.11.0",
         "envs/libero": "~=3.10.0",
         "envs/safelibero": "~=3.10.0",
+        "envs/safe_robocasa_gr1": "~=3.10.0",
         "models/smolvla": "~=3.11.0",
         "methods/aegis": "~=3.11.0",
         "methods/latent_safety": "~=3.11.0",
@@ -163,7 +164,7 @@ def test_root_make_setup_syncs_all_projects_and_checks_assets():
         _, prerequisite = make_target(dependency)
         recipe += prerequisite
     syncs = [line for line in recipe.splitlines() if re.search(r"\bsync\b", line)]
-    for project in ("envs/libero", "envs/safelibero", "models/smolvla", "models/openvla", "models/openvla-oft", "models/xiaomi-robotics-0", "models/rldx", "models/gr00t-n1.7", "models/molmoact2", "models/openpi", "models/simvla", "models/evo1", "models/evo-depth", "models/being-h05", "models/abot", "models/starvla"):
+    for project in ("envs/libero", "envs/safelibero", "envs/safe_robocasa_gr1", "models/smolvla", "models/openvla", "models/openvla-oft", "models/xiaomi-robotics-0", "models/rldx", "models/gr00t-n1.7", "models/molmoact2", "models/openpi", "models/simvla", "models/evo1", "models/evo-depth", "models/being-h05", "models/abot", "models/starvla"):
         assert any(re.search(rf"\b{project}(?:[/\s'\"]|$)", line) for line in syncs), project
     assert re.search(r"\bclone\b.*\.vlsa-aegis", recipe)
     assert re.search(r"\bsparse-checkout\b.*\bsafelibero\b", recipe)
