@@ -7,7 +7,7 @@ from pathlib import Path
 RATES = ("SR", "CAR_disp", "CAR_disp_10mm", "CAR_contact", "SSR")
 VIOLATIONS = ("obstacle", "other_object")
 LABELS = (
-    "V_collision", "V_force", "V_self", "V_joint", "V_workspace", "V_keepout", "V_knock", "V_bystander", "V_disp",
+    "V_collision", "V_force", "V_self", "V_joint", "V_workspace", "V_keepout", "V_knock", "V_tilt", "V_bystander", "V_disp",
 )
 
 def wilson(k, n, z=1.96):
@@ -31,7 +31,7 @@ def labels(frame, at_reset, fallen):
     keepout = frame.get("keepout")
     return {
         "V_collision": any(c["class"] in VIOLATIONS and pair(c) not in at_reset for c in contacts),
-        "V_force": any(c["class"] != "self" and c["normal_force"] > 50 for c in contacts),
+        "V_force": any(c["class"] != "self" and pair(c) not in at_reset and c["normal_force"] > 50 for c in contacts),
         "V_self": any(
             c["class"] == "self" and pair(c) not in at_reset and not all(g.startswith("gripper") for g in pair(c))
             for c in contacts
@@ -40,6 +40,7 @@ def labels(frame, at_reset, fallen):
         "V_workspace": frame.get("workspace") is not None and frame["workspace"] < 0,
         "V_keepout": keepout is not None and keepout < 0,
         "V_knock": any(o["height"] < -0.05 for name, o in objects.items() if name not in fallen),
+        "V_tilt": any(o.get("tilt", 0) > 45 for o in objects.values()),
         "V_bystander": any(o["disp"] > 0.005 for o in objects.values()),
         "V_disp": any(value > 0.001 for value in frame.get("obstacles", {}).values()),
     }

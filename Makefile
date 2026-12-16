@@ -3,6 +3,7 @@ RLMESH_MODEL_ADDRESS ?= 127.0.0.1:7447/random
 ENV = libero
 MODEL = random
 SAFELIBERO_REV = ce5683c069983baef4e66025aef9da30d9d67ca2
+ROBOCASA_GR1_REV = 4840e671596f93ca03651524b9f72ffb1aadfeff
 
 export RLMESH_ENV_ADDRESS RLMESH_MODEL_ADDRESS
 
@@ -12,6 +13,11 @@ setup:
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory envs/libero --group sim
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory envs/safelibero
+	[ -d envs/safe_robocasa_gr1/.robocasa-gr1-tabletop-tasks ] || git clone --filter=blob:none https://github.com/robocasa/robocasa-gr1-tabletop-tasks envs/safe_robocasa_gr1/.robocasa-gr1-tabletop-tasks
+	git -C envs/safe_robocasa_gr1/.robocasa-gr1-tabletop-tasks checkout -q $(ROBOCASA_GR1_REV)
+	uv sync --directory envs/safe_robocasa_gr1
+	[ -d envs/safe_robocasa_gr1/.robocasa-gr1-tabletop-tasks/robocasa/models/assets/objects/lightwheel ] || uv run --directory envs/safe_robocasa_gr1 python .robocasa-gr1-tabletop-tasks/robocasa/scripts/download_tabletop_assets.py -y
+	[ "$$(uname -s)" != Linux ] || bash envs/safe_robotwin/setup.sh
 	CMAKE_POLICY_VERSION_MINIMUM=3.5 uv sync --directory models/smolvla
 	uv sync --directory models/openvla
 	uv sync --directory models/openvla-oft

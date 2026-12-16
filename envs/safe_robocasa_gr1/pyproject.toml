@@ -1,0 +1,31 @@
+[project]
+name = "safe-robocasa-gr1-env"
+version = "0.0.0"
+requires-python = "~=3.10.0"
+dependencies = ["rlmesh[numpy]==0.2.0a3"]
+
+[dependency-groups]
+sim = [
+  "robosuite",
+  "robocasa",
+  "mujoco==3.2.6",
+  "numpy==1.26.4",
+  "scipy==1.14.1",
+  "torch<2.6",
+  "opencv-python-headless",
+]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+default-groups = ["sim", "dev"]
+
+[tool.uv.sources]
+robosuite = { git = "https://github.com/ARISE-Initiative/robosuite", rev = "51cc01785bab80ffeed20da15e67d7dd4140e76a" }
+robocasa = { path = ".robocasa-gr1-tabletop-tasks", editable = true }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

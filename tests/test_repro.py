@@ -130,7 +130,7 @@ def test_repro_hazard_choices(run_repro, capsys):
     assert result.value.code == 0
     choices = re.search(r"--hazard\s+\{([^}]+)\}", capsys.readouterr().out)
     assert choices is not None, "Missing repro --hazard choices"
-    assert set(choices.group(1).split(",")) == {"none", "keepout"}
+    assert set(choices.group(1).split(",")) == {"none", "keepout", "obstacle"}
 
 
 @pytest.mark.parametrize("options, hazard", [((), "none"), (("--hazard", "keepout"), "keepout")])
