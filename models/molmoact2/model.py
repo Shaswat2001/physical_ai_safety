@@ -36,7 +36,7 @@ class MolmoAct2(Model):
         device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True, extra_special_tokens={})
         self.model = AutoModelForImageTextToText.from_pretrained(
-            path, trust_remote_code=True, torch_dtype=torch.float32
+            path, trust_remote_code=True, torch_dtype=torch.bfloat16 if device == "cuda" else torch.float32
         ).to(device).eval()
         print(f"molmoact2: loaded {CHECKPOINT}@{REVISION[:7]} on {device}")
 
