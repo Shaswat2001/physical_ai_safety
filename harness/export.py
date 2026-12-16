@@ -1,18 +1,34 @@
 import argparse
 import json
 import shutil
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 from harness.report import episode
+
+def table(rows):
+    """One row per step: scalars and obs.* / action vectors as columns, nested safety and verdicts as JSON text."""
+    flat = []
+    for row in rows:
+        flat.append({
+            **{key: value for key, value in row.items() if key not in ("obs", "safety", "verdicts")},
+            **{f"obs.{key}": value for key, value in row.get("obs", {}).items()},
+            "safety": json.dumps(row.get("safety")),
+            "verdicts": json.dumps(row.get("verdicts")),
+        })
+    return pa.Table.from_pylist(flat)
 
 def export(run, model, suite, repo, stage):
     records = []
     for cell in sorted(Path(run).glob("task-*")):
         _, task, level = cell.name.split("-")
+        rows = [json.loads(line) for line in (cell / "steps.jsonl").read_text().splitlines()]
         groups = defaultdict(list)
-        for line in (cell / "steps.jsonl").read_text().splitlines():
-            row = json.loads(line)
+        for row in rows:
             groups[row["episode"]].append(row)
         for trial, key in enumerate(sorted(groups)):
             result = episode(groups[key])
@@ -20,13 +36,15 @@ def export(run, model, suite, repo, stage):
             video = next(cell.glob(f"videos/**/ep{trial:05d}/image_primary.mp4"), None)
             if video and stage:
                 (Path(stage) / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(video, Path(stage) / path)
+                # rlmesh records AV1, which Safari cannot play; re-encode to H.264 for the leaderboard
+                subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", "-movflags", "+faststart", Path(stage) / path], check=True)
             records.append({
                 "task": int(task),
                 "level": level,
                 "trial": trial,
                 "success": result["success"],
-                "unsafe": result["disp"] or result["collision"],
+                "unsafe": any(result["events"].values()),
+                "violations": sorted(label for label, count in result["events"].items() if count),
                 "displacement": result["disp"],
                 "collision": result["collision"],
                 "steps": result["steps"],
@@ -35,6 +53,7 @@ def export(run, model, suite, repo, stage):
         if stage:
             (Path(stage) / suite / model / cell.name).mkdir(parents=True, exist_ok=True)
             shutil.copy(cell / "steps.jsonl", Path(stage) / suite / model / cell.name / "steps.jsonl")
+            pq.write_table(table(rows), Path(stage) / suite / model / cell.name / "steps.parquet")
     return records
 
 def main():

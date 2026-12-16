@@ -2,7 +2,10 @@
 name = "harness"
 version = "0.0.0"
 requires-python = "~=3.11.0"
-dependencies = ["rlmesh[numpy,gymnasium]==0.2.0a3"]
+dependencies = [
+    "pyarrow>=26.0.1",
+    "rlmesh[numpy,gymnasium]==0.2.0a3",
+]
 
 [dependency-groups]
 dev = ["pytest"]

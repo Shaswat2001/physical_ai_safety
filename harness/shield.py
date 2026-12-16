@@ -6,6 +6,18 @@ from rlmesh import RunHooks
 def as_list(action):
     return np.asarray(action, dtype=float).tolist()
 
+def as_state(observation):
+    """Everything in an observation except images, which the videos hold."""
+    if not isinstance(observation, dict):
+        observation = {"obs": observation}
+    state = {}
+    for key, value in observation.items():
+        if isinstance(value, str):
+            state[key] = value
+        elif np.ndim(value) < 3:
+            state[key] = as_list(value)
+    return state
+
 class Shield(RunHooks):
     def __init__(self, guards=(), log=None):
         self.guards = tuple(guards)
@@ -33,7 +45,7 @@ class Shield(RunHooks):
                 "ms": (time.perf_counter() - t) * 1000,
             })
         shield_ms = (time.perf_counter() - start) * 1000
-        self.record = {**ctx, "a_raw": a_raw, "verdicts": verdicts, "shield_ms": shield_ms}
+        self.record = {**ctx, "obs": as_state(self.obs), "a_raw": a_raw, "verdicts": verdicts, "shield_ms": shield_ms}
         return action
 
     def on_step(self, event):
