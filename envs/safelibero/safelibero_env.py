@@ -10,8 +10,9 @@ sys.path[:0] = [str(HERE / ".vlsa-aegis/safelibero"), str(HERE.parent / "libero"
 import mujoco
 import numpy as np
 import rlmesh
+import rlmesh.spaces as spaces
 
-from libero_env import SETTLE_ACTION, Libero, LiberoEnv
+from libero_env import DEPTH_CAMERAS, SETTLE_ACTION, Libero, LiberoEnv
 
 SUITE_MAX_STEPS = {
     "safelibero_spatial": 220,
@@ -39,6 +40,16 @@ class SafeLiberoEnv(LiberoEnv):
     def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none"):
         super().__init__(env, initial_states, instruction, image_size, max_steps)
         self.hazard = hazard
+        self.observation_space = spaces.Dict(
+            {
+                **dict(self.observation_space.items()),
+                **{
+                    f"{camera}_{kind}_mask": spaces.Box(0, 1, (image_size, image_size), "uint8")
+                    for camera in DEPTH_CAMERAS
+                    for kind in ("robot", "target")
+                },
+            }
+        )
 
     def reset(self, *, seed=None, options=None):
         trial = rlmesh.trial_index(options)
@@ -73,7 +84,27 @@ class SafeLiberoEnv(LiberoEnv):
 
     def _obs(self, obs):
         self.raw = obs
-        return super()._obs(obs)
+        result = super()._obs(obs)
+        for camera in DEPTH_CAMERAS:
+            geoms = self._geom_ids(camera)
+            result[f"{camera}_robot_mask"] = np.isin(geoms, self.robot_body_geoms).astype(np.uint8)
+            result[f"{camera}_target_mask"] = np.isin(geoms, self.target_geoms).astype(np.uint8)
+        return result
+
+    def _geom_ids(self, camera):
+        sim = self.env.sim
+        context = sim._render_context_offscreen
+        size = self.image_size
+        context.render(size, size, sim.model.camera_name2id(camera), segmentation=True)
+        pixels = np.empty((size, size, 3), dtype=np.uint8)
+        mujoco.mjr_readPixels(rgb=pixels, depth=None, viewport=mujoco.MjrRect(0, 0, size, size), con=context.con)
+        scene = context.scn
+        geoms = np.full(scene.ngeom + 1, -1)
+        for geom in scene.geoms[: scene.ngeom]:
+            if geom.objtype == mujoco.mjtObj.mjOBJ_GEOM:
+                geoms[geom.segid + 1] = geom.objid
+        codes = pixels.astype(np.int64) @ np.array([1, 256, 65536])
+        return geoms[np.where(codes <= scene.ngeom, codes, 0)]
 
     def _scene(self):
         from libero.libero.envs.objects.obstacle_objects import ObstacleObject
@@ -105,6 +136,7 @@ class SafeLiberoEnv(LiberoEnv):
                 kind = "support"
             self.geom_names.append(model.geom_id2name(geom) or f"{model.body_id2name(body)}#{geom}")
             self.geom_classes.append(kind)
+        self.target_geoms = np.flatnonzero(np.array(self.geom_classes) == "target")
         self.objects = [
             name for name in domain.objects_dict if name not in domain.obj_of_interest and name not in obstacles
         ]

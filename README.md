@@ -23,6 +23,7 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `models/<name>` | One VLA per folder, each its own uv project (`pyproject.toml` + `uv.lock`). Each env gets a subfolder, `libero/main.py` or `robocasa_gr1/main.py`, holding an `rlmesh.numpy.Model` with its spec and pinned checkpoint as `load()` defaults. Models with several envs share loading code in `<name>_model.py`. |
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
+| `methods/omniguide` | OmniGuide ([2603.10052](https://arxiv.org/abs/2603.10052)): energy guidance inside the policy's denoising loop. So far: scene point cloud from RGB-D minus the robot (sim segmentation) and the task objects (CLIPSeg). |
 | `methods/latent_safety` | Latent Safety Filters ([2502.00935](https://arxiv.org/abs/2502.00935)): DINO-WM world model, latent failure classifier, HJ reachability value + safety policy via DDPG, least-restrictive filter. |
 | `tests/` | Root tests (layout, harness, report, model specs). |
 | `docs/` | Methods catalog, metrics spec, SafeLIBERO baseline and hazards write-ups. |

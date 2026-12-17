@@ -44,6 +44,7 @@ def test_uv_projects_and_rlmesh_pins():
         "envs/safe_robocasa_gr1": "~=3.10.0",
         "models/smolvla": "~=3.11.0",
         "methods/aegis": "~=3.11.0",
+        "methods/omniguide": "~=3.11.0",
         "methods/latent_safety": "~=3.11.0",
         "methods/vgps": "~=3.11.0",
         "models/openvla": "~=3.10.0",
