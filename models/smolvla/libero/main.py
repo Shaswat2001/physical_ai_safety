@@ -5,6 +5,7 @@ from rlmesh.numpy import Model
 
 class SmolVLA(Model):
     native_chunk = 50
+    guide = None
     spec = adapt.ModelSpec(
         allow=("rebind_camera", "drop_action"),
         input={
@@ -44,7 +45,7 @@ class SmolVLA(Model):
         )
         print(f"smolvla: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation, guide=None, clip=1.0):
+    def predict_chunk(self, observation, clip=1.0):
         import torch
 
         batch = {
@@ -59,14 +60,14 @@ class SmolVLA(Model):
 
         def guided(x_t, timestep, **kwargs):
             v_t = denoise(x_t=x_t, timestep=timestep, **kwargs)
-            clean = (x_t - timestep[0] * v_t)[..., :width]
+            clean = (x_t - timestep[0] * v_t)[..., :width] # Tweedie's formula
             real = self.postprocess(clean)
             scale = (self.postprocess(clean + 1) - real).to(v_t.device)
-            grad = torch.as_tensor(guide(real[0].cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
-            v_t[..., :width] -= (grad[None] * scale).clamp(-clip, clip)
+            grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
+            v_t[..., :width] += (grad[None] * scale).clamp(-clip, clip)
             return v_t
 
-        if guide is not None:
+        if self.guide is not None:
             model.denoise_step = guided
         try:
             with torch.no_grad():

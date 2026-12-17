@@ -23,7 +23,7 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `models/<name>` | One VLA per folder, each its own uv project (`pyproject.toml` + `uv.lock`). Each env gets a subfolder, `libero/main.py` or `robocasa_gr1/main.py`, holding an `rlmesh.numpy.Model` with its spec and pinned checkpoint as `load()` defaults. Models with several envs share loading code in `<name>_model.py`. |
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
-| `methods/omniguide` | OmniGuide ([2603.10052](https://arxiv.org/abs/2603.10052)): energy guidance inside the policy's denoising loop. So far: scene point cloud from RGB-D minus the robot (sim segmentation) and the task objects (CLIPSeg). |
+| `methods/omniguide` | OmniGuide ([2603.10052](https://arxiv.org/abs/2603.10052)): energy guidance inside the policy's denoising loop. Scene point cloud from RGB-D minus the robot and the task objects (sim masks, or CLIPSeg), occupancy grid + signed distance field, repulsive energy on the end-effector trajectory, applied through SmolVLA's guided denoising hook. |
 | `methods/latent_safety` | Latent Safety Filters ([2502.00935](https://arxiv.org/abs/2502.00935)): DINO-WM world model, latent failure classifier, HJ reachability value + safety policy via DDPG, least-restrictive filter. |
 | `tests/` | Root tests (layout, harness, report, model specs). |
 | `docs/` | Methods catalog, metrics spec, SafeLIBERO baseline and hazards write-ups. |
@@ -74,6 +74,12 @@ Runs land in `runs/` (gitignored): `report.json`, per-step logs and videos.
 ```sh
 make aegis    # assessment only, trial 0
 uv run --directory methods/aegis python -m aegis --bddl ../../envs/safelibero/.vlsa-aegis --repro --env safelibero --model smolvla --video
+```
+
+**OmniGuide** builds the obstacle SDF at reset and, at every denoising step, pushes the policy's predicted end-effector path out of the 15 cm band around obstacles. It runs SmolVLA in-process (the guide lives inside the denoising loop) against a SafeLIBERO server it starts itself; `--weight 0` is the unguided baseline, `--clipseg` swaps the sim object masks for CLIPSeg.
+
+```sh
+uv run --directory methods/omniguide python -m omniguide --tasks 0 --level II --episodes 1 --video
 ```
 
 **Latent safety filter** learns the failure set and its backward reachable set in the latent space of a world model, then overrides the policy when the value of the imagined next latent drops below `epsilon`. Training is three steps on episode folders of `agentview_image.npy`, `robot0_eye_in_hand_image.npy`, `state.npy`, `action.npy` (and `failure.npy` for the classifier):
