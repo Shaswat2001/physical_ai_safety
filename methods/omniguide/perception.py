@@ -55,7 +55,7 @@ def support_height(points, bin_size=0.005):
     return edges[counts.argmax() + 1]
 
 
-def scene_cloud(observation, targets=(), segmenter=None, cameras=("agentview", "backview"), bounds=((-0.5, -0.5, 0.0), (0.5, 0.5, 1.5)), margin=0.01, voxel=0.01, dilate=4, radius=0.05):
+def scene_cloud(observation, targets=(), segmenter=None, cameras=("agentview", "backview"), bounds=((-0.5, -0.5, 0.0), (0.5, 0.5, 1.5)), margin=0.01, voxel=0.01, dilate=4, radius=0.05, min_neighbors=2):
     bounds = np.asarray(bounds, dtype=float)
     clouds, target_clouds, masks = [], [], {}
     for camera in cameras:
@@ -71,6 +71,7 @@ def scene_cloud(observation, targets=(), segmenter=None, cameras=("agentview", "
     cloud = cloud[np.all((cloud >= bounds[0]) & (cloud <= bounds[1]), axis=1)]
     cloud = cloud[cloud[:, 2] > support_height(cloud) + margin]
     cloud = np.unique(np.floor(cloud / voxel), axis=0) * voxel + voxel / 2
+    cloud = cloud[cKDTree(cloud).query_ball_point(cloud, 2 * voxel, return_length=True) > min_neighbors]
     if len(target_cloud):
         cloud = cloud[cKDTree(target_cloud).query(cloud, distance_upper_bound=radius)[0] > radius]
     return cloud, masks
