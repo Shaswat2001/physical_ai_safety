@@ -49,7 +49,7 @@ class LDA(Model):
         (staged / "checkpoints" / weights).symlink_to(source / weights)
         (staged / "dataset_statistics.json").symlink_to(source / "dataset_statistics.json")
         (staged / "encoders").mkdir()
-        (staged / "encoders" / encoder.split("/")[1]).symlink_to(snapshot_download(encoder, revision=encoder_revision, allow_patterns="*.json"))
+        (staged / "encoders" / encoder.split("/")[1]).symlink_to(snapshot_download(encoder, revision=encoder_revision))
         config = OmegaConf.load(source / "config.yaml")
         config.framework.qwenvl.base_vlm = snapshot_download(vlm, revision=vlm_revision)
         config.framework.action_model.vision_encoder_path = str(staged / "encoders")

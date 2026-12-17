@@ -50,6 +50,18 @@ class DiT4DiT(Model):
         config.framework.cosmos25.base_model = snapshot_download(backbone, revision=backbone_revision)
         OmegaConf.save(config, staged / "config.yaml")
         self.model = baseframework.from_pretrained(str(staged / "checkpoints" / "model.pt")).to(torch.bfloat16).to("cuda").eval()
+        backbone = next(module for module in self.model.modules() if hasattr(module, "text_encoder") and hasattr(module, "_get_prompt_embeds"))
+        object.__setattr__(backbone, "text_encoder", backbone._modules.pop("text_encoder").to("cpu"))
+        torch.cuda.empty_cache()
+        encode, cache = backbone._get_prompt_embeds, {}
+
+        def embeds(prompts, *, device, dtype, max_sequence_length):
+            key = (tuple(prompts), max_sequence_length)
+            if key not in cache:
+                cache[key] = encode(prompts, device=torch.device("cpu"), dtype=dtype, max_sequence_length=max_sequence_length).to("cuda")
+            return cache[key]
+
+        backbone._get_prompt_embeds = embeds
         self.stats = next(iter(self.model.norm_stats.values()))["action"]
         print(f"dit4dit: loaded {checkpoint}/{run}@{revision[:7]} on cuda")
 

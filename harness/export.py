@@ -25,7 +25,7 @@ def table(rows):
 def export(run, model, suite, repo, stage):
     records = []
     for cell in sorted(Path(run).glob("task-*")):
-        _, task, level = cell.name.split("-")
+        _, task, level, *_ = cell.name.split("-")
         rows = [json.loads(line) for line in (cell / "steps.jsonl").read_text().splitlines()]
         groups = defaultdict(list)
         for row in rows:
