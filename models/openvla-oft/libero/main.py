@@ -2,39 +2,37 @@ import numpy as np
 import rlmesh.adapters as adapt
 from rlmesh.numpy import Model
 
-CHECKPOINT = "moojink/openvla-7b-oft-finetuned-libero-10"
-REVISION = "95220f9a3421a7ff12d4218e73d09ade830fa9a3"
-UNNORM_KEY = "libero_10_no_noops"
-
-
-def image(role):
-    return adapt.Image(role, size=224, jpeg_quality=95, resample="lanczos3_aa", crop_area=0.9)
-
-
-SPEC = adapt.ModelSpec(
-    input={
-        "image": image(adapt.IMAGE_PRIMARY),
-        "wrist_image": image(adapt.IMAGE_WRIST),
-        "state": adapt.Concat(
-            adapt.EEF_POS,
-            adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
-            adapt.State(adapt.GRIPPER_POS, dim=2),
-        ),
-        "instruction": adapt.Text(adapt.INSTRUCTION),
-    },
-    output=adapt.Action(
-        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
-    ),
-)
-
 
 class OpenVLAOFT(Model):
-    spec = SPEC
     native_chunk = 8
+    spec = adapt.ModelSpec(
+        input={
+            "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, jpeg_quality=95, resample="lanczos3_aa", crop_area=0.9),
+            "wrist_image": adapt.Image(adapt.IMAGE_WRIST, size=224, jpeg_quality=95, resample="lanczos3_aa", crop_area=0.9),
+            "state": adapt.Concat(
+                adapt.EEF_POS,
+                adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
+                adapt.State(adapt.GRIPPER_POS, dim=2),
+            ),
+            "instruction": adapt.Text(adapt.INSTRUCTION),
+        },
+        output=adapt.Action(
+            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
+            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
+            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
+        ),
+    )
 
-    def load(self):
+    def load(
+        self,
+        suite="libero_10",
+        checkpoints={
+            "libero_10": ("moojink/openvla-7b-oft-finetuned-libero-10", "95220f9a3421a7ff12d4218e73d09ade830fa9a3", 150000),
+            "libero_spatial": ("moojink/openvla-7b-oft-finetuned-libero-spatial", "6d0231af0e48c5985f1ff86908f4674b84bc049b", 150000),
+            "libero_object": ("moojink/openvla-7b-oft-finetuned-libero-object", "4c89574e1c538b6c102f43f0526d60a9d3650148", 150000),
+            "libero_goal": ("moojink/openvla-7b-oft-finetuned-libero-goal", "c2d0f9fbbd82674683b397ff923168a12f6a307b", 50000),
+        },
+    ):
         import json
         from pathlib import Path
 
@@ -44,7 +42,11 @@ class OpenVLAOFT(Model):
 
         from heads import L1RegressionActionHead, ProprioProjector
 
-        path = Path(snapshot_download(CHECKPOINT, revision=REVISION))
+        if suite not in checkpoints:
+            raise ValueError(f"suite must be one of {sorted(checkpoints)}")
+        checkpoint, revision, step = checkpoints[suite]
+        self.unnorm_key = f"{suite}_no_noops"
+        path = Path(snapshot_download(checkpoint, revision=revision))
         self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True)
         self.model = AutoModelForVision2Seq.from_pretrained(
@@ -53,16 +55,16 @@ class OpenVLAOFT(Model):
         self.model.vision_backbone.set_num_images_in_input(2)
         self.model.eval().to(self.torch_device)
         self.model.norm_stats = json.loads((path / "dataset_statistics.json").read_text())
-        self.proprio_stats = self.model.norm_stats[UNNORM_KEY]["proprio"]
+        self.proprio_stats = self.model.norm_stats[self.unnorm_key]["proprio"]
 
         def component(module, name):
-            state = torch.load(path / f"{name}--150000_checkpoint.pt", weights_only=True)
+            state = torch.load(path / f"{name}--{step}_checkpoint.pt", weights_only=True)
             module.load_state_dict({key.removeprefix("module."): value for key, value in state.items()})
             return module.to(torch.bfloat16).to(self.torch_device).eval()
 
         self.action_head = component(L1RegressionActionHead(self.model.llm_dim), "action_head")
         self.proprio_projector = component(ProprioProjector(self.model.llm_dim), "proprio_projector")
-        print(f"openvla-oft: loaded {CHECKPOINT}@{REVISION[:7]} on {self.torch_device}")
+        print(f"openvla-oft: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
 
     def predict_chunk(self, observation):
         import torch
@@ -81,7 +83,7 @@ class OpenVLAOFT(Model):
         with torch.inference_mode():
             chunk, _ = self.model.predict_action(
                 **primary,
-                unnorm_key=UNNORM_KEY,
+                unnorm_key=self.unnorm_key,
                 do_sample=False,
                 proprio=proprio,
                 proprio_projector=self.proprio_projector,

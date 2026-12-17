@@ -31,6 +31,8 @@ setup:
 	uv sync --directory models/being-h05
 	[ "$$(uname -s)" != Linux ] || uv sync --directory models/abot
 	uv sync --directory models/starvla
+	[ "$$(uname -s)" != Linux ] || uv sync --directory models/dit4dit
+	[ "$$(uname -s)" != Linux ] || uv sync --directory models/lda
 	uv sync --directory methods/aegis
 	[ -d envs/safelibero/.vlsa-aegis ] || git clone --filter=blob:none --no-checkout https://github.com/THU-RCSCT/vlsa-aegis envs/safelibero/.vlsa-aegis
 	git -C envs/safelibero/.vlsa-aegis sparse-checkout set safelibero

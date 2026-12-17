@@ -20,7 +20,7 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `envs/libero` | LIBERO env server (Python 3.10). Nominal only: task success, no safety labels. Adds a back camera and metric depth. |
 | `envs/safelibero` | SafeLIBERO env server: LIBERO scenes with obstacles, safety levels I/II, `info["safety"]` labels (contacts, obstacle displacement, `safelibero_collide`) and an optional keep-out hazard. |
 | `envs/safe_robocasa_gr1` | SafeRoboCasa-GR1: the 24 [RoboCasa GR-1 tabletop tasks](https://github.com/robocasa/robocasa-gr1-tabletop-tasks) (GR00T N1 humanoid, 29-D absolute joint actions) with the same `info["safety"]` facts, `keepout`/`obstacle` hazards and SafeLIBERO-style levels: I puts one hazard on the reach leg (nearer hand → object), II on the reach and transport legs (object → container or goal fixture) plus `clutter` extra counter objects. |
-| `models/<name>` | One VLA per folder, each its own uv project: `model.py` (an `rlmesh.numpy.Model` with a pinned LIBERO checkpoint) and `pyproject.toml` + `uv.lock`. |
+| `models/<name>` | One VLA per folder, each its own uv project (`pyproject.toml` + `uv.lock`). Each env gets a subfolder, `libero/main.py` or `robocasa_gr1/main.py`, holding an `rlmesh.numpy.Model` with its spec and pinned checkpoint as `load()` defaults. Models with several envs share loading code in `<name>_model.py`. |
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
 | `methods/latent_safety` | Latent Safety Filters ([2502.00935](https://arxiv.org/abs/2502.00935)): DINO-WM world model, latent failure classifier, HJ reachability value + safety policy via DDPG, least-restrictive filter. |
@@ -50,9 +50,11 @@ make repro        # SmolVLA on LIBERO-10
 make safelibero   # SmolVLA on SafeLIBERO Long, levels I and II
 make hazards      # SafeLIBERO baseline, hazard none and keepout
 uv run python -m harness.repro --env safelibero --model openvla --tasks 0 --levels I --episodes 1 --video
-uv run python -m harness.repro --env safe_robocasa_gr1 --model <gr1 model> --tasks 0 --hazard obstacle --episodes 1
+uv run python -m harness.repro --env safe_robocasa_gr1 --model starvla-gr1 --execution-horizon 12 --tasks 0 --hazard obstacle --episodes 1
 uv run python -m harness.report runs/<run>/task-*
 ```
+
+GR-1 models: `starvla-gr1` (Qwen3-VL-GR00T), `physbrain-gr1`, `abot-gr1`, `rldx-gr1`, `dit4dit`, `lda`. They read the background-cropped ego view and run 12 of each 16-step chunk, as in their GR-1 evals.
 
 Or serve an env and a model by hand on `127.0.0.1:7447` and point the evaluator at them:
 
@@ -70,7 +72,7 @@ Runs land in `runs/` (gitignored): `report.json`, per-step logs and videos.
 
 ```sh
 make aegis    # assessment only, trial 0
-uv run --directory methods/aegis python -m aegis --env <addr>/safe --policy <addr>/smolvla --trials 0 --max-steps 520 --video runs/aegis
+uv run --directory methods/aegis python -m aegis --bddl ../../envs/safelibero/.vlsa-aegis --repro --env safelibero --model smolvla --video
 ```
 
 **Latent safety filter** learns the failure set and its backward reachable set in the latent space of a world model, then overrides the policy when the value of the imagined next latent drops below `epsilon`. Training is three steps on episode folders of `agentview_image.npy`, `robot0_eye_in_hand_image.npy`, `state.npy`, `action.npy` (and `failure.npy` for the classifier):

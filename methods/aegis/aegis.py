@@ -3,10 +3,10 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
-import rlmesh.adapters as adapt
 from rlmesh import RunHooks
-from rlmesh.recorder import Recorder
-from rlmesh.numpy import Model, RemoteEnv
+from rlmesh.numpy import RemoteEnv
+
+from harness import repro
 
 from control import SafetyController, end_effector_ellipsoid
 from assessment import ObstacleGrounder, ObstacleVLM, SafetyAssessment
@@ -42,6 +42,7 @@ class Aegis(RunHooks):
 
     def transform_observation(self, observation, *, episode, step):
         if step == 0:
+            self.trial = episode
             result = self.assess(observation)
             report(self.trial, observation, result, self.save)
             self.controller = SafetyController(result["ellipsoid"], self.rotation) if result["ellipsoid"] else None
@@ -71,24 +72,13 @@ def main():
     parser.add_argument("--device")
     parser.add_argument("--save")
     parser.add_argument("--objects", nargs="+")
-    parser.add_argument("--policy")
+    parser.add_argument("--bddl", type=Path, default=Path(__file__).resolve().parents[2] / "envs/libero/.venv/lib")
     parser.add_argument("--translational", action="store_true")
-    parser.add_argument("--max-steps", type=int)
-    parser.add_argument("--video")
+    parser.add_argument("--repro", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    assess = SafetyAssessment(ObstacleVLM(args.model, args.device), ObstacleGrounder(args.grounder, args.device), args.objects)
-    if args.policy:
-        hooks, policy = Aegis(assess, not args.translational, args.save), Model(args.policy)
-        recorder = Recorder() if args.video else None
-        try:
-            for trial in args.trials:
-                hooks.trial = trial
-                extra = [recorder.capture(env=args.env, model=args.policy, cameras=[adapt.IMAGE_PRIMARY])] if recorder else []
-                policy.run(args.env, seeds=[trial], episodes=1, max_episode_steps=args.max_steps, hooks=[hooks, *extra], trial_index_base=trial, execution_horizon=1)
-        finally:
-            if recorder:
-                with recorder:
-                    recorder.export(Path(args.video))
+    assess = SafetyAssessment(ObstacleVLM(args.model, args.device), ObstacleGrounder(args.grounder, args.device), args.objects, args.bddl)
+    if args.repro is not None:
+        repro.main(args.repro, hooks=[Aegis(assess, not args.translational, args.save)])
         return
     env = RemoteEnv(args.env)
     try:

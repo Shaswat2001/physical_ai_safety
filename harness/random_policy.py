@@ -2,7 +2,6 @@ import numpy as np
 import rlmesh
 from rlmesh.numpy import Model
 
-
 class RandomPolicy(Model):
     spec = rlmesh.NO_ADAPTER
 

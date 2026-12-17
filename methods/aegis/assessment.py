@@ -1,5 +1,4 @@
 import re
-from pathlib import Path
 from functools import cache
 
 import torch
@@ -10,8 +9,6 @@ from sklearn.cluster import DBSCAN
 from scipy.spatial import ConvexHull
 from transformers import AutoModelForImageTextToText, AutoModelForZeroShotObjectDetection, AutoProcessor
 
-ROOT = Path(__file__).resolve().parents[2]
-BDDL = ROOT / "envs/libero/.venv/lib"
 CAMERAS = ("agentview", "backview")
 WORKSPACE = np.array([[-0.5, -0.5, 0.0], [0.5, 0.5, 1.5]])
 PROMPT = (
@@ -22,9 +19,9 @@ PROMPT = (
 )
 
 @cache
-def libero_objects():
+def libero_objects(root):
     objects = {}
-    for path in sorted(BDDL.glob("python*/site-packages/libero/libero/bddl_files/*/*.bddl")):
+    for path in sorted(root.rglob("bddl_files/*/*.bddl")):
         text = path.read_text()
         language = re.sub(r"^(?:[A-Z0-9]+_)+", "", path.stem).replace("_", " ")
         targets = set(re.findall(r"\w+", re.search(r"\(:obj_of_interest\s+(.*?)\)", text, re.S)[1]))
@@ -34,11 +31,11 @@ def libero_objects():
             for name, kind in re.findall(r"(\w+)\s*-\s*(\w+)", section)
             if name not in targets and "table" not in kind
         ]
-        objects.setdefault(language, list(dict.fromkeys(kind.replace("_", " ") for kind in types)))
+        objects.setdefault(language, list(dict.fromkeys(kind.replace("_obstacle", "").replace("_", " ") for kind in types)))
     return objects
 
-def workspace_objects(instruction):
-    return libero_objects().get(instruction.strip().lower(), [])
+def workspace_objects(instruction, root):
+    return libero_objects(root).get(instruction.strip().lower(), [])
 
 def default_device():
     return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
@@ -132,14 +129,14 @@ def mvee(points):
     return center, rotation, axes[order]
 
 class SafetyAssessment:
-    def __init__(self, vlm, grounder, objects=None):
-        self.vlm, self.grounder, self.objects = vlm, grounder, objects
+    def __init__(self, vlm, grounder, objects, bddl):
+        self.vlm, self.grounder, self.objects, self.bddl = vlm, grounder, objects, bddl
 
     def __call__(self, observation):
         images = {camera: np.ascontiguousarray(observation[f"{camera}_image"][::-1]) for camera in CAMERAS}
         depths = {camera: observation[f"{camera}_depth"][::-1, :, 0] for camera in CAMERAS}
         instruction = str(observation["instruction"])
-        objects = self.objects or workspace_objects(instruction)
+        objects = self.objects or workspace_objects(instruction, self.bddl)
         obstacle = self.vlm(images["agentview"], instruction, objects)
         boxes, clouds = {}, []
         for camera in CAMERAS:

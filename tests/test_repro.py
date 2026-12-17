@@ -14,7 +14,7 @@ from harness import repro
 
 @pytest.mark.parametrize("env, model, env_factory, model_factory, model_project", [
     ("libero", "random", "libero_env:Libero", "harness.random_policy:RandomPolicy", "."),
-    ("safelibero", "smolvla", "safelibero_env:SafeLibero", "model:SmolVLA", "models/smolvla"),
+    ("safelibero", "smolvla", "safelibero_env:SafeLibero", "libero.main:SmolVLA", "models/smolvla"),
 ])
 @pytest.mark.parametrize("gl_override", [None, "egl"])
 def test_repro_launches_each_service_in_its_uv_project(
@@ -97,7 +97,7 @@ def test_launch_drops_caller_pythonpath_and_libero_config(monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "/stale/path")
     monkeypatch.setenv("LIBERO_CONFIG_PATH", "/stale/.libero")
     for name, (folder, *_) in repro.SERVICES.items():
-        command, env = repro.launch(folder, [])
+        command, env = repro.launch(name, [])
         assert command[:3] == ["uv", "run", "--no-sync"], command
         assert "PYTHONPATH" not in env
         assert env["LIBERO_CONFIG_PATH"] == str((ROOT / folder).resolve() / ".libero")
@@ -112,7 +112,7 @@ def run_repro(monkeypatch, tmp_path):
     def run(*argv):
         calls = []
 
-        def run_task(tag, kwargs, args, out):
+        def run_task(tag, kwargs, args, out, hooks=()):
             calls.append((kwargs, args, out))
             return SimpleNamespace(success_rate=0.0)
 
@@ -174,3 +174,12 @@ def test_root_make_hazards_runs_eighty_safelibero_episodes(run_repro):
         hazards.update(run_hazards)
     assert hazards == {"none", "keepout"}
 
+
+
+def test_repro_suite_flag_selects_env_suite_and_model_checkpoint(run_repro):
+    (kwargs, args, _), = run_repro("--env", "safelibero", "--suite", "safelibero_spatial", "--model", "openvla", "--tasks", "0", "--levels", "I")
+    assert kwargs["task_suite"] == "safelibero_spatial"
+    assert repro.model_args(args) == ["--kwargs-json", json.dumps({"suite": "libero_spatial"})]
+    assert repro.model_args(SimpleNamespace(model="smolvla", env="safelibero", suite="safelibero_spatial")) == []
+    long = SimpleNamespace(model="openvla", env="safelibero", suite=None)
+    assert repro.model_args(long) == ["--kwargs-json", json.dumps({"suite": "libero_10"})]

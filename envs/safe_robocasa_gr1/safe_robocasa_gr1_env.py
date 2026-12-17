@@ -25,6 +25,13 @@ def process_image(image, size):
     return cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
 
 
+def crop_image(image, size, crop=(310, 770, 110, 1130), resized=(720, 480)):
+    top, bottom, left, right = crop
+    image = cv2.resize(image[::-1][top:bottom, left:right], resized)
+    pad = (resized[0] - resized[1]) // 2
+    return cv2.resize(np.pad(image, ((pad, pad), (0, 0), (0, 0))), (size, size))
+
+
 def with_hazards(cls, groups, obstacles, clutter):
     def _get_obj_cfgs(self):
         cfgs = cls._get_obj_cfgs(self)
@@ -57,6 +64,7 @@ class SafeRoboCasaGR1Env:
         workspace_height=0.6,
         joint_limit_margin=0.05,
         image_key="video.ego_view_pad_res256_freq20",
+        crop_key="video.ego_view_bg_crop_pad_res256_freq20",
         instruction_key="annotation.human.coarse_action",
     ):
         self.env = env
@@ -75,10 +83,12 @@ class SafeRoboCasaGR1Env:
         self.workspace_height = workspace_height
         self.joint_limit_margin = joint_limit_margin
         self.image_key = image_key
+        self.crop_key = crop_key
         self.instruction_key = instruction_key
         self.observation_space = spaces.Dict(
             {
                 image_key: spaces.Box(0, 255, (image_size, image_size, 3), "uint8"),
+                crop_key: spaces.Box(0, 255, (image_size, image_size, 3), "uint8"),
                 **{f"state.{part}": spaces.Box("-inf", "inf", (dim,), "float32") for part, (_, dim) in parts.items()},
                 instruction_key: spaces.Text(max_length=256),
             }
@@ -135,6 +145,7 @@ class SafeRoboCasaGR1Env:
     def _obs(self, obs):
         self._last = {
             self.image_key: process_image(obs[f"{self.camera}_image"], self.image_size),
+            self.crop_key: crop_image(obs[f"{self.camera}_image"], self.image_size),
             **{f"state.{part}": self._state(part) for part in self.parts},
             self.instruction_key: self.instruction,
         }
@@ -350,7 +361,8 @@ class SafeRoboCasaGR1Env:
 class SafeRoboCasaGR1(rlmesh.EnvFactory):
     tags = adapt.EnvTags(
         observation={
-            "video.ego_view_pad_res256_freq20": adapt.ImageTag(adapt.IMAGE_PRIMARY),
+            "video.ego_view_bg_crop_pad_res256_freq20": adapt.ImageTag(adapt.IMAGE_PRIMARY),
+            "video.ego_view_pad_res256_freq20": adapt.ImageTag("x/ego_view_full"),
             "state.left_arm": adapt.StateTag(adapt.JOINT_POS, part=adapt.LEFT_ARM),
             "state.left_hand": adapt.StateTag(adapt.GRIPPER_POS, part=adapt.LEFT_ARM),
             "state.right_arm": adapt.StateTag(adapt.JOINT_POS, part=adapt.RIGHT_ARM),

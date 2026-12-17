@@ -1,4 +1,8 @@
+import sys
+from types import ModuleType
+
 import numpy as np
+import pytest
 import rlmesh.adapters as adapt
 from rlmesh.numpy import Model
 
@@ -18,7 +22,7 @@ def test_random_policy_predict_returns_bounded_float32_vector():
 
 def test_smolvla_spec_resolves_and_adapts_libero_without_model_dependencies(monkeypatch):
     libero = load_module("envs/libero/libero_env.py", "phase_one_libero", monkeypatch)
-    smolvla = load_module("models/smolvla/model.py", "phase_one_smolvla", monkeypatch)
+    smolvla = load_module("models/smolvla/libero/main.py", "phase_one_smolvla", monkeypatch)
     env = libero.LiberoEnv(None, [], "pick up the bowl", 256, 10)
 
     assert issubclass(smolvla.SmolVLA, Model)
@@ -83,7 +87,7 @@ def assert_adapts_to_libero_action(adapter, width):
 
 
 def test_openvla_spec_resolves_on_libero(monkeypatch):
-    _, adapter, payload = resolve_on_libero(monkeypatch, "models/openvla/model.py", "OpenVLA")
+    _, adapter, payload = resolve_on_libero(monkeypatch, "models/openvla/libero/main.py", "OpenVLA")
 
     assert set(payload) == {"image", "instruction"}
     assert payload["image"].shape == (224, 224, 3) and payload["image"].dtype == np.uint8
@@ -92,7 +96,7 @@ def test_openvla_spec_resolves_on_libero(monkeypatch):
 
 
 def test_openvla_oft_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/openvla-oft/model.py", "OpenVLAOFT")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/openvla-oft/libero/main.py", "OpenVLAOFT")
 
     assert model.native_chunk == 8
     assert set(payload) == {"image", "wrist_image", "state", "instruction"}
@@ -102,7 +106,7 @@ def test_openvla_oft_spec_resolves_on_libero(monkeypatch):
 
 
 def test_xiaomi_robotics_0_spec_resolves_on_libero(monkeypatch):
-    _, adapter, payload = resolve_on_libero(monkeypatch, "models/xiaomi-robotics-0/model.py", "XiaomiRobotics0")
+    _, adapter, payload = resolve_on_libero(monkeypatch, "models/xiaomi-robotics-0/libero/main.py", "XiaomiRobotics0")
 
     assert set(payload) == {"base", "wrist_left", "state", "language"}
     assert payload["base"].shape == payload["wrist_left"].shape == (256, 256, 3)
@@ -113,7 +117,7 @@ def test_xiaomi_robotics_0_spec_resolves_on_libero(monkeypatch):
 
 
 def test_rldx_spec_resolves_on_libero(monkeypatch):
-    _, adapter, payload = resolve_on_libero(monkeypatch, "models/rldx/model.py", "RLDX")
+    _, adapter, payload = resolve_on_libero(monkeypatch, "models/rldx/libero/main.py", "RLDXLibero")
 
     assert set(payload) == {"image", "wrist_image", "state", "prompt"}
     assert payload["image"].shape == payload["wrist_image"].shape == (4, 256, 256, 3)
@@ -122,7 +126,7 @@ def test_rldx_spec_resolves_on_libero(monkeypatch):
 
 
 def test_gr00t_n1_7_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/gr00t-n1.7/model.py", "Gr00tN17")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/gr00t-n1.7/libero/main.py", "Gr00tN17")
 
     assert model.native_chunk == 16
     assert set(payload) == {"image", "wrist_image", "state", "instruction"}
@@ -132,7 +136,7 @@ def test_gr00t_n1_7_spec_resolves_on_libero(monkeypatch):
 
 
 def test_molmoact2_spec_resolves_on_libero(monkeypatch):
-    _, adapter, payload = resolve_on_libero(monkeypatch, "models/molmoact2/model.py", "MolmoAct2")
+    _, adapter, payload = resolve_on_libero(monkeypatch, "models/molmoact2/libero/main.py", "MolmoAct2")
 
     assert set(payload) == {"image", "wrist_image", "state", "prompt"}
     assert payload["image"].shape == payload["wrist_image"].shape == (378, 378, 3)
@@ -141,7 +145,7 @@ def test_molmoact2_spec_resolves_on_libero(monkeypatch):
 
 
 def test_openpi_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/openpi/model.py", "OpenPI")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/openpi/libero/main.py", "OpenPI")
 
     assert model.native_chunk == 10
     assert set(payload) == {"observation/image", "observation/wrist_image", "observation/state", "prompt"}
@@ -153,7 +157,7 @@ def test_openpi_spec_resolves_on_libero(monkeypatch):
 
 
 def test_simvla_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/simvla/model.py", "SimVLA")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/simvla/libero/main.py", "SimVLA")
 
     assert model.native_chunk == 10
     assert set(payload) == {"image", "wrist_image", "state", "prompt"}
@@ -163,7 +167,7 @@ def test_simvla_spec_resolves_on_libero(monkeypatch):
 
 
 def test_evo1_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/evo1/model.py", "Evo1")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/evo1/libero/main.py", "Evo1")
 
     assert model.native_chunk == 50
     assert set(payload) == {"image", "wrist_image", "state", "instruction"}
@@ -173,7 +177,7 @@ def test_evo1_spec_resolves_on_libero(monkeypatch):
 
 
 def test_evo_depth_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/evo-depth/model.py", "EvoDepth")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/evo-depth/libero/main.py", "EvoDepth")
 
     assert model.native_chunk == 50
     assert set(payload) == {"image", "wrist_image", "state", "prompt"}
@@ -183,7 +187,7 @@ def test_evo_depth_spec_resolves_on_libero(monkeypatch):
 
 
 def test_being_h05_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/being-h05/model.py", "BeingH05")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/being-h05/libero/main.py", "BeingH05")
 
     assert model.native_chunk == 15
     assert payload["video.top_view"].shape == payload["video.wrist_view"].shape == (1, 256, 256, 3)
@@ -198,7 +202,7 @@ def test_being_h05_spec_resolves_on_libero(monkeypatch):
 
 
 def test_abot_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/abot/model.py", "ABot")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/abot/libero/main.py", "ABotLibero")
 
     assert model.native_chunk == 10
     assert set(payload) == {"image", "wrist_image", "prompt"}
@@ -207,9 +211,44 @@ def test_abot_spec_resolves_on_libero(monkeypatch):
 
 
 def test_starvla_spec_resolves_on_libero(monkeypatch):
-    model, adapter, payload = resolve_on_libero(monkeypatch, "models/starvla/model.py", "StarVLA")
+    model, adapter, payload = resolve_on_libero(monkeypatch, "models/starvla/libero/main.py", "StarVLALibero")
 
     assert model.native_chunk == 8
     assert set(payload) == {"image", "wrist_image", "prompt"}
     assert payload["image"].shape == payload["wrist_image"].shape == (224, 224, 3)
     assert_adapts_to_libero_action(adapter, 7)
+
+
+@pytest.mark.parametrize("path, name, order", [
+    ("models/starvla/robocasa_gr1/main.py", "StarVLAGR1", "arms_first"),
+    ("models/starvla/robocasa_gr1/main.py", "PhysBrainGR1", "arms_first"),
+    ("models/abot/robocasa_gr1/main.py", "ABotGR1", "arms_first"),
+    ("models/dit4dit/robocasa_gr1/main.py", "DiT4DiT", "arms_first"),
+    ("models/lda/robocasa_gr1/main.py", "LDA", "arms_first"),
+    ("models/rldx/robocasa_gr1/main.py", "RLDXGR1", "env"),
+])
+def test_gr1_specs_resolve_and_map_joints(monkeypatch, path, name, order):
+    for module in ("cv2", "mujoco"):
+        monkeypatch.setitem(sys.modules, module, ModuleType(module))
+    gr1 = load_module("envs/safe_robocasa_gr1/safe_robocasa_gr1_env.py", "models_gr1", monkeypatch)
+    model = getattr(load_module(path, f"models_gr1_{name}", monkeypatch), name)
+    parts = {"left_arm": ("left", 7), "left_hand": ("left_gripper", 6), "right_arm": ("right", 7), "right_hand": ("right_gripper", 6), "waist": ("torso", 3)}
+    env = gr1.SafeRoboCasaGR1Env(None, "unlocked_waist: pick the cup", 10, "none", "I", parts, "egoview", 256)
+    adapter = adapt.resolve(gr1.SafeRoboCasaGR1.tags, env.observation_space, env.action_space, model.spec)
+    rng = np.random.default_rng(0)
+    observation = {
+        "video.ego_view_bg_crop_pad_res256_freq20": rng.integers(0, 64, (256, 256, 3), dtype=np.uint8),
+        "video.ego_view_pad_res256_freq20": rng.integers(192, 256, (256, 256, 3), dtype=np.uint8),
+        **{f"state.{part}": np.full(dim, index + 1, dtype=np.float32) for index, (part, (_, dim)) in enumerate(parts.items())},
+        "annotation.human.coarse_action": env.instruction,
+    }
+    payload = adapter.transform_obs(observation)
+    assert payload["image"].max() < 64
+    assert payload["prompt"] == env.instruction
+    for index, part in enumerate(parts):
+        np.testing.assert_array_equal(payload[part], index + 1)
+    widths = {"left_arm": 7, "right_arm": 7, "left_hand": 6, "right_hand": 6, "waist": 3}
+    keys = ("left_arm", "right_arm", "left_hand", "right_hand", "waist") if order == "arms_first" else tuple(parts)
+    command = np.concatenate([np.full(widths[key], list(parts).index(key) + 1.0) for key in keys]).astype(np.float32)
+    expected = np.concatenate([np.full(dim, index + 1.0) for index, (_, dim) in enumerate(parts.values())])
+    np.testing.assert_array_equal(adapter.transform_action(command), expected)

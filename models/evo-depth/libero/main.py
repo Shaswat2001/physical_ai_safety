@@ -2,42 +2,8 @@ import numpy as np
 import rlmesh.adapters as adapt
 from rlmesh.numpy import Model
 
-CHECKPOINT = "MINT-SJTU/EVO-Depth-LIBERO"
-REVISION = "5da43342257e4cf98728d83ca20d36e72babab0f"
-SUITE = "libero_10"
-VLM = "OpenGVLab/InternVL3-1B"
-VLM_REVISION = "4415a3b810e636d11dfa86b0e9ba40bb00535aa8"
-DEPTH = "depth-anything/DA3-BASE"
-DEPTH_REVISION = "f4a6c9b3c95e41c82048423d3493a81ec3fa810e"
-CODE = "MINT-SJTU/Evo-Depth"
-CODE_REVISION = "617e3f901321573001a02ebb0e8e3ff8802122bd"
-WIDTH = 24
 
-
-def image(role):
-    return adapt.Image(role, size=448, allow_upscale=True, channel_order="bgr")
-
-
-SPEC = adapt.ModelSpec(
-    input={
-        "image": image(adapt.IMAGE_PRIMARY),
-        "wrist_image": image(adapt.IMAGE_WRIST),
-        "state": adapt.Concat(
-            adapt.EEF_POS,
-            adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
-            adapt.State(adapt.GRIPPER_POS, dim=2),
-        ),
-        "prompt": adapt.Text(adapt.INSTRUCTION),
-    },
-    output=adapt.Action(
-        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
-    ),
-)
-
-
-def fetch_code():
+def fetch_code(code="MINT-SJTU/Evo-Depth", revision="617e3f901321573001a02ebb0e8e3ff8802122bd"):
     import io
     import tarfile
     import urllib.request
@@ -49,32 +15,58 @@ def fetch_code():
         except tarfile.LinkOutsideDestinationError:
             return None
 
-    root = Path.home() / ".cache" / "evo-depth" / f"Evo-Depth-{CODE_REVISION}"
+    root = Path.home() / ".cache" / "evo-depth" / f"Evo-Depth-{revision}"
     if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{CODE}/archive/{CODE_REVISION}.tar.gz") as response:
+        with urllib.request.urlopen(f"https://github.com/{code}/archive/{revision}.tar.gz") as response:
             tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter=inside)
     return root
 
 
-def padded(values):
-    return np.pad(np.asarray(values, dtype=np.float32), (0, WIDTH - len(values)))
-
-
 class EvoDepth(Model):
-    spec = SPEC
     native_chunk = 50
+    spec = adapt.ModelSpec(
+        input={
+            "image": adapt.Image(adapt.IMAGE_PRIMARY, size=448, allow_upscale=True, channel_order="bgr"),
+            "wrist_image": adapt.Image(adapt.IMAGE_WRIST, size=448, allow_upscale=True, channel_order="bgr"),
+            "state": adapt.Concat(
+                adapt.EEF_POS,
+                adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
+                adapt.State(adapt.GRIPPER_POS, dim=2),
+            ),
+            "prompt": adapt.Text(adapt.INSTRUCTION),
+        },
+        output=adapt.Action(
+            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
+            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
+            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
+        ),
+    )
 
-    def load(self):
+    def load(
+        self,
+        suite="libero_10",
+        suites=("libero_10", "libero_spatial", "libero_object", "libero_goal"),
+        checkpoint="MINT-SJTU/EVO-Depth-LIBERO",
+        revision="5da43342257e4cf98728d83ca20d36e72babab0f",
+        vlm="OpenGVLab/InternVL3-1B",
+        vlm_revision="4415a3b810e636d11dfa86b0e9ba40bb00535aa8",
+        depth="depth-anything/DA3-BASE",
+        depth_revision="f4a6c9b3c95e41c82048423d3493a81ec3fa810e",
+        width=24,
+        steps=50,
+    ):
         import json
         import os
         import sys
-        import types
         import tempfile
+        import types
         from pathlib import Path
 
         import torch
         from huggingface_hub import snapshot_download
 
+        if suite not in suites:
+            raise ValueError(f"suite must be one of {suites}")
         code = fetch_code() / "Evo_depth"
         sys.path.insert(0, str(code / "scripts"))
         ours = sys.modules.pop("model", None)
@@ -82,10 +74,10 @@ class EvoDepth(Model):
         sys.modules["model"].__path__ = [str(code / "model")]
         from Evo_depth import Evo_depth
 
-        path = Path(snapshot_download(CHECKPOINT, revision=REVISION, allow_patterns=f"{SUITE}/*")) / SUITE
+        path = Path(snapshot_download(checkpoint, revision=revision, allow_patterns=f"{suite}/*")) / suite
         store = Path(tempfile.mkdtemp())
         (store / "depth-anything").mkdir()
-        (store / "depth-anything" / "da3-base").symlink_to(snapshot_download(DEPTH, revision=DEPTH_REVISION))
+        (store / "depth-anything" / "da3-base").symlink_to(snapshot_download(depth, revision=depth_revision))
         os.chdir(store)
         self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         config = json.loads((path / "config.json").read_text())
@@ -94,21 +86,25 @@ class EvoDepth(Model):
             finetune_vlm=False,
             finetune_action_head=False,
             finetune_da3=False,
-            num_inference_timesteps=50,
-            vlm_name=snapshot_download(VLM, revision=VLM_REVISION),
+            num_inference_timesteps=steps,
+            vlm_name=snapshot_download(vlm, revision=vlm_revision),
         )
         self.model = Evo_depth(config).eval()
         if ours:
             sys.modules["model"] = ours
         self.model.load_state_dict(torch.load(path / "mp_rank_00_model_states.pt", map_location="cpu")["module"])
         self.model.to(self.torch_device)
+        self.width = width
         stats = next(iter(json.loads((path / "norm_stats.json").read_text()).values()))
-        self.state_min, self.state_max = (padded(stats["observation.state"][key]) for key in ("min", "max"))
-        self.action_min, self.action_max = (padded(stats["action"][key]) for key in ("min", "max"))
+        self.state_min, self.state_max = (self.padded(stats["observation.state"][key]) for key in ("min", "max"))
+        self.action_min, self.action_max = (self.padded(stats["action"][key]) for key in ("min", "max"))
         self.image_mask = torch.tensor([1, 1, 0], dtype=torch.int32, device=self.torch_device)
-        self.action_mask = torch.zeros(1, WIDTH, dtype=torch.int32, device=self.torch_device)
+        self.action_mask = torch.zeros(1, width, dtype=torch.int32, device=self.torch_device)
         self.action_mask[0, :7] = 1
-        print(f"evo-depth: loaded {CHECKPOINT}/{SUITE}@{REVISION[:7]} on {self.torch_device}")
+        print(f"evo-depth: loaded {checkpoint}/{suite}@{revision[:7]} on {self.torch_device}")
+
+    def padded(self, values):
+        return np.pad(np.asarray(values, dtype=np.float32), (0, self.width - len(values)))
 
     def predict_chunk(self, observation):
         import torch
@@ -118,7 +114,7 @@ class EvoDepth(Model):
         images = [torch.from_numpy(np.ascontiguousarray(frame)).permute(2, 0, 1).float().div(255).to(self.torch_device) for frame in frames]
         state = np.asarray(observation["state"], dtype=np.float32)
         low, high = self.state_min[: len(state)], self.state_max[: len(state)]
-        state = np.pad(np.clip(2 * (state - low) / (high - low + 1e-8) - 1, -1, 1), (0, WIDTH - len(state)))
+        state = self.padded(np.clip(2 * (state - low) / (high - low + 1e-8) - 1, -1, 1))
         with torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
             action = self.model.run_inference(
                 images=images,
@@ -127,7 +123,7 @@ class EvoDepth(Model):
                 state_input=torch.tensor(state, device=self.torch_device)[None],
                 action_mask=self.action_mask,
             )
-        action = action.reshape(-1, WIDTH).float().cpu().numpy()
+        action = action.reshape(-1, self.width).float().cpu().numpy()
         return ((action + 1) / 2 * (self.action_max - self.action_min + 1e-8) + self.action_min)[:, :7]
 
     def predict(self, observation):

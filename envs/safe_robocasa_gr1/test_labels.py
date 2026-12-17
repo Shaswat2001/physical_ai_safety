@@ -52,6 +52,7 @@ def test_rest_is_safe(env):
         obs, info = env.reset(seed=0, options={"trial_index": trial})
         assert 1 <= info["reset_attempts"] <= env.reset_attempts
         assert obs["video.ego_view_pad_res256_freq20"].shape == (256, 256, 3)
+        assert obs["video.ego_view_bg_crop_pad_res256_freq20"].shape == (256, 256, 3)
         assert obs["annotation.human.coarse_action"].startswith("unlocked_waist: ")
         arms = [part for part in env.parts if not part.endswith("hand")]
         state = np.concatenate([obs[f"state.{part}"] for part in arms])
