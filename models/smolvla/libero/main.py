@@ -45,8 +45,15 @@ class SmolVLA(Model):
         )
         print(f"smolvla: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation, clip=1.0):
+    @property
+    def noise_shape(self):
+        return (self.policy.config.chunk_size, self.policy.config.max_action_dim)
+
+    def predict_chunk(self, observation, clip=1.0, noise=None):
         import torch
+
+        if noise is not None:
+            noise = torch.as_tensor(np.asarray(noise), dtype=torch.float32, device=self.policy.config.device)[None]
 
         batch = {
             key: torch.from_numpy(np.ascontiguousarray(observation[key])).permute(2, 0, 1).float().div(255)
@@ -71,7 +78,7 @@ class SmolVLA(Model):
             model.denoise_step = guided
         try:
             with torch.no_grad():
-                chunk = self.policy.predict_action_chunk(batch)
+                chunk = self.policy.predict_action_chunk(batch, noise=noise)
         finally:
             model.denoise_step = denoise
         return self.postprocess(chunk)[0].cpu().numpy()
