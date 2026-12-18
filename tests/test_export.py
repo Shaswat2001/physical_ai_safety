@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pyarrow.parquet as pq
 
 from harness.export import export
@@ -41,3 +42,24 @@ def test_export_marks_any_violation_label_unsafe(tmp_path):
     assert record["unsafe"] is True
     assert record["displacement"] is False and record["collision"] is False
     assert record["violations"] == ["V_bystander", "V_knock"]
+
+
+def test_export_stages_every_camera_and_the_arrays_with_the_primary_as_the_episode_video(tmp_path):
+    from harness.export import export
+
+    cell = tmp_path / "run" / "task-0-I"
+    media = cell / "videos" / "ep00000"
+    media.mkdir(parents=True)
+    row = {"episode": 0, "step": 0, "obs": {}, "a_raw": [0.0] * 7, "a_exec": [0.0] * 7, "verdicts": [], "shield_ms": 0.0, "predict_ms": 1.0, "step_ms": 2.0,
+           "reward": 0.0, "terminated": True, "truncated": False, "success": True,
+           "safety": {"contacts": [], "obstacles": {}, "objects": {}, "joint_margin": 0.5, "joint_speed": 0.1, "workspace": 0.1, "keepout": None, "safelibero_collide": False}}
+    (cell / "steps.jsonl").write_text(json.dumps(row) + "\n")
+    for camera in ("agentview_image", "backview_image", "robot0_eye_in_hand_image"):
+        (media / f"{camera}.mp4").write_bytes(b"x")
+    np.savez(media / "arrays.npz", agentview_depth=np.zeros((2, 4, 4, 1), np.float16))
+    records = export(cell.parent, "m", "suite", "repo", tmp_path / "stage")
+
+    staged = tmp_path / "stage" / "suite" / "m" / "task-0-I"
+    assert sorted(path.name for path in staged.glob("ep*")) == ["ep00000.mp4", "ep00000.npz", "ep00000_backview.mp4", "ep00000_robot0_eye_in_hand.mp4"]
+    assert records[0]["video"].endswith("suite/m/task-0-I/ep00000.mp4")
+

@@ -1,7 +1,6 @@
 import argparse
 import json
 import shutil
-import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -32,12 +31,16 @@ def export(run, model, suite, repo, stage):
             groups[row["episode"]].append(row)
         for trial, key in enumerate(sorted(groups)):
             result = episode(groups[key])
-            path = f"{suite}/{model}/{cell.name}/ep{trial:05d}.mp4"
-            video = next(cell.glob(f"videos/**/ep{trial:05d}/image_primary.mp4"), None)
-            if video and stage:
-                (Path(stage) / path).parent.mkdir(parents=True, exist_ok=True)
-                # rlmesh records AV1, which Safari cannot play; re-encode to H.264 for the leaderboard
-                subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", "-movflags", "+faststart", Path(stage) / path], check=True)
+            media = cell / "videos" / f"ep{key:05d}"
+            cameras = sorted(path.stem for path in media.glob("*.mp4"))
+            primary = "agentview_image" if "agentview_image" in cameras else next(iter(cameras), None)
+            if stage and cameras:
+                folder = Path(stage) / suite / model / cell.name
+                folder.mkdir(parents=True, exist_ok=True)
+                for camera in cameras:
+                    shutil.copy(media / f"{camera}.mp4", folder / f"ep{trial:05d}{'' if camera == primary else '_' + camera.removesuffix('_image')}.mp4")
+                if (media / "arrays.npz").exists():
+                    shutil.copy(media / "arrays.npz", folder / f"ep{trial:05d}.npz")
             records.append({
                 "task": int(task),
                 "level": level,
@@ -48,7 +51,7 @@ def export(run, model, suite, repo, stage):
                 "displacement": result["disp"],
                 "collision": result["collision"],
                 "steps": result["steps"],
-                "video": f"https://huggingface.co/datasets/{repo}/resolve/main/{path}" if video else None,
+                "video": f"https://huggingface.co/datasets/{repo}/resolve/main/{suite}/{model}/{cell.name}/ep{trial:05d}.mp4" if primary else None,
             })
         if stage:
             (Path(stage) / suite / model / cell.name).mkdir(parents=True, exist_ok=True)

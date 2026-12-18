@@ -257,7 +257,9 @@ def test_serialisable_safety_facts_measure_non_target_objects_since_settle(scene
             {"disp": np.abs(position - start).sum(), "height": position[2] - table_z}
             for position, start in ((raw_pos, settled_observation[name]), (sim_pos, settled_sim[name]))
         ]
-        assert any(facts["objects"][name] == pytest.approx(values, abs=1e-7) for values in expected)
+        measured = {key: facts["objects"][name][key] for key in ("disp", "height")}
+        assert any(measured == pytest.approx(values, abs=1e-7) for values in expected)
+        assert facts["objects"][name]["pos"] == pytest.approx(raw_pos) and len(facts["objects"][name]["quat"]) == 4
 
 
 def test_joint_margin_and_speed_match_seven_panda_arm_joints(scene):

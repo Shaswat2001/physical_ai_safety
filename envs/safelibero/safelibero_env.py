@@ -3,7 +3,7 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-os.environ.setdefault("MUJOCO_GL", "cgl")
+os.environ.setdefault("MUJOCO_GL", "cgl" if sys.platform == "darwin" else "egl")
 os.environ["LIBERO_CONFIG_PATH"] = str(HERE / ".libero")
 sys.path[:0] = [str(HERE / ".vlsa-aegis/safelibero"), str(HERE.parent / "libero")]
 
@@ -195,6 +195,8 @@ class SafeLiberoEnv(LiberoEnv):
                 name: {
                     "disp": float(np.abs(self.raw[f"{name}_pos"] - start).sum()),
                     "height": float(self.raw[f"{name}_pos"][2] - self.table_z),
+                    "pos": self.raw[f"{name}_pos"].tolist(),
+                    "quat": self.raw[f"{name}_quat"].tolist(),
                 }
                 for name, start in self.object_start.items()
             },

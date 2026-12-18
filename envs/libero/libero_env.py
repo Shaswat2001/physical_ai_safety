@@ -1,4 +1,5 @@
 import os
+import sys
 import pathlib
 
 import numpy as np
@@ -6,7 +7,7 @@ import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.spaces as spaces
 
-os.environ.setdefault("MUJOCO_GL", "cgl")
+os.environ.setdefault("MUJOCO_GL", "cgl" if sys.platform == "darwin" else "egl")
 os.environ.setdefault("LIBERO_CONFIG_PATH", str(pathlib.Path(__file__).resolve().parent / ".libero"))
 
 SETTLE_ACTION = np.array([0.0] * 6 + [-1.0], dtype=np.float32)
@@ -20,7 +21,7 @@ SUITE_MAX_STEPS = {
 }
 
 IMAGE_KEYS = ("agentview_image", "robot0_eye_in_hand_image", "backview_image")
-STATE_KEYS = {"robot0_eef_pos": 3, "robot0_eef_quat": 4, "robot0_gripper_qpos": 2}
+STATE_KEYS = {"robot0_eef_pos": 3, "robot0_eef_quat": 4, "robot0_gripper_qpos": 2, "robot0_gripper_qvel": 2, "robot0_joint_pos": 7, "robot0_joint_vel": 7}
 DEPTH_CAMERAS = ("agentview", "backview")
 BACKVIEW_OFFSET = np.array([-1.0586, 1.07, -0.3604])
 BACKVIEW_QUAT = [0.0923, 0.0923, -0.70106, -0.70106]

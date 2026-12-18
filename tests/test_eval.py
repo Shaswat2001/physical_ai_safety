@@ -130,6 +130,53 @@ def test_eval_records_one_video_per_episode_from_tagged_camera(tmp_path):
     assert all(path.stat().st_size > 0 for path in videos)
 
 
+class SensorEnv(DummyEnv):
+    observation_space = gym.spaces.Dict({
+        "camera": gym.spaces.Box(0, 255, (64, 64, 3), dtype=np.uint8),
+        "camera_depth": gym.spaces.Box(0, np.inf, (64, 64, 1), dtype=np.float32),
+        "camera_robot_mask": gym.spaces.Box(0, 1, (64, 64), dtype=np.uint8),
+        "camera_intrinsic": gym.spaces.Box(-np.inf, np.inf, (3, 3), dtype=np.float32),
+        "state": gym.spaces.Box(-np.inf, np.inf, (2,), dtype=np.float32),
+    })
+
+    def observation(self):
+        image = np.zeros((64, 64, 3), dtype=np.uint8)
+        image[:32] = 255
+        return {
+            "camera": image,
+            "camera_depth": np.full((64, 64, 1), 1.5, dtype=np.float32),
+            "camera_robot_mask": np.ones((64, 64), dtype=np.uint8),
+            "camera_intrinsic": np.eye(3, dtype=np.float32),
+            "state": np.zeros(2, dtype=np.float32),
+        }
+
+
+def test_eval_stores_every_array_the_env_offers_and_rights_upside_down_cameras(tmp_path):
+    from harness.eval import run
+
+    tags = adapt.EnvTags(
+        observation={"camera": adapt.ImageTag(adapt.IMAGE_PRIMARY, upside_down=True)},
+        action=adapt.Action(
+            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
+            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
+            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
+        ),
+    )
+    out = tmp_path / "run"
+    run(adapt.tag(SensorEnv(), tags), ChunkModel(), episodes=1, max_steps=4, out=out, video=True)
+
+    frame = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", out / "videos/ep00000/camera.mp4", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    frame = np.frombuffer(frame, dtype=np.uint8).reshape(64, 64, 3)
+    assert frame[:32].mean() < 32 and frame[32:].mean() > 223
+    arrays = np.load(out / "videos/ep00000/arrays.npz")
+    assert set(arrays) == {"camera_depth", "camera_robot_mask", "camera_intrinsic"}
+    assert arrays["camera_depth"].dtype == np.float16 and arrays["camera_depth"].shape[1:] == (64, 64, 1)
+    assert "camera_intrinsic" not in read_jsonl(out / "steps.jsonl")[0]["obs"] and "state" in read_jsonl(out / "steps.jsonl")[0]["obs"]
+
+
 @pytest.mark.parametrize("over_wire", [False, True], ids=["local", "rlmesh_wire"])
 def test_eval_preserves_nested_safety_and_logs_null_when_missing(tmp_path, request, over_wire):
     from harness.eval import run
@@ -148,4 +195,21 @@ def test_eval_preserves_nested_safety_and_logs_null_when_missing(tmp_path, reque
     assert type(rows[0]["safety"]["contacts"][0]["normal_force"]) is float
     assert all(type(value) is float for value in rows[0]["safety"]["obstacles"].values())
     assert rows[-1]["truncated"] is True
+
+
+def test_eval_logs_the_model_action_as_raw_and_a_method_hooks_output_as_executed(tmp_path):
+    from rlmesh import RunHooks
+
+    from harness.eval import run
+
+    class Halve(RunHooks):
+        def transform_action(self, action, *, episode, step):
+            return np.asarray(action, dtype=np.float32) / 2
+
+    out = tmp_path / "run"
+    run(DummyEnv(), ChunkModel(), episodes=1, max_steps=3, out=out, hooks=[Halve()])
+
+    rows = read_jsonl(out / "steps.jsonl")
+    assert rows and all(np.allclose(np.array(row["a_exec"]), np.array(row["a_raw"]) / 2) for row in rows)
+    assert any(np.any(np.array(row["a_raw"])) for row in rows)
 

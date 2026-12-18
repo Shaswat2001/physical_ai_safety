@@ -7,14 +7,14 @@ def as_list(action):
     return np.asarray(action, dtype=float).tolist()
 
 def as_state(observation):
-    """Everything in an observation except images, which the videos hold."""
+    """Text, scalars and vectors; arrays (images, depth, masks) go to the media hook."""
     if not isinstance(observation, dict):
         observation = {"obs": observation}
     state = {}
     for key, value in observation.items():
         if isinstance(value, str):
             state[key] = value
-        elif np.ndim(value) < 3:
+        elif np.ndim(value) < 2:
             state[key] = as_list(value)
     return state
 
