@@ -18,6 +18,7 @@ def fetch_code(code="BeingBeyond/Being-H", revision="292ef8687c4f0c2870ec2435438
 
 class BeingH05(Model):
     native_chunk = 15
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "state.state": adapt.Concat(
@@ -67,8 +68,37 @@ class BeingH05(Model):
         self.action_keys = action_keys
         print(f"being-h05: loaded {checkpoint}@{revision[:7]} on {self.policy.device}")
 
-    def predict_chunk(self, observation):
-        action = self.policy.get_action(dict(observation))
+    def predict_chunk(self, observation, clip=1.0):
+        import torch
+
+        policy, model = self.policy, self.policy.model
+        encode, decode = model.action_encoder.forward, model.action_decoder.forward
+        columns = [column for key in self.action_keys for column in range(*policy.unified_mapping[key])]
+        seen = []
+
+        def post(unified):
+            action = policy._modality_transform.unapply({key: unified[None, :, slice(*policy.unified_mapping[key])] for key in self.action_keys})
+            return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
+
+        def encoded(actions, timesteps):
+            seen[:] = [actions, timesteps]
+            return encode(actions, timesteps)
+
+        def guided(hidden):
+            v = decode(hidden)
+            actions, timesteps = seen
+            clean = (actions + (1 - timesteps[0].item() / model.num_timestep_buckets) * v)[0].float().cpu()
+            real = post(clean)
+            grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
+            v[..., columns] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            return v
+
+        if self.guide is not None:
+            model.action_encoder.forward, model.action_decoder.forward = encoded, guided
+        try:
+            action = policy.get_action(dict(observation))
+        finally:
+            model.action_encoder.forward, model.action_decoder.forward = encode, decode
         return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
 
     def predict(self, observation):

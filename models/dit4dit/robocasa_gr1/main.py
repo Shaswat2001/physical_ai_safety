@@ -5,6 +5,7 @@ from rlmesh.numpy import Model
 
 class DiT4DiT(Model):
     native_chunk = 16
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"),
@@ -65,13 +66,38 @@ class DiT4DiT(Model):
         self.stats = next(iter(self.model.norm_stats.values()))["action"]
         print(f"dit4dit: loaded {checkpoint}/{run}@{revision[:7]} on cuda")
 
-    def predict_chunk(self, observation, *, parts=("left_arm", "right_arm", "left_hand", "right_hand", "waist"), width=64):
+    def predict_chunk(self, observation, *, parts=("left_arm", "right_arm", "left_hand", "right_hand", "waist"), width=64, clip=1.0):
+        import torch
+
         state = np.concatenate([np.concatenate([np.sin(observation[part]), np.cos(observation[part])]) for part in parts])
         example = {"image": [np.asarray(observation["image"])], "lang": observation["prompt"], "state": np.pad(state, (0, width - len(state)))[None].astype(np.float32)}
         low, high = np.asarray(self.stats["min"]), np.asarray(self.stats["max"])
-        actions = np.clip(np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0])[:, : len(low)], -1, 1)
         mask = np.asarray(self.stats.get("mask", np.ones_like(low, dtype=bool)))
-        return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
+        head, step = self.model.action_model, {}
+        encode, decode = head.action_encoder.forward, head.action_decoder.forward
+
+        def post(raw):
+            actions = np.clip(raw[:, : len(low)], -1, 1)
+            return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
+
+        def encoded(actions, timesteps):
+            step.update(x=actions, t=timesteps[0] / head.num_timestep_buckets)
+            return encode(actions, timesteps)
+
+        def guided(hidden):
+            pred = decode(hidden)
+            v = pred[:, -step["x"].shape[1] :]
+            clean = (step["x"].float() - step["t"] * v.float())[0].cpu().numpy()
+            grad = self.guide(post(clean)) * np.where(mask, (high - low) / 2, 1)
+            v[..., : len(low)] += torch.as_tensor(grad, dtype=v.dtype, device=v.device).clamp(-clip, clip)
+            return pred
+
+        if self.guide is not None:
+            head.action_encoder.forward, head.action_decoder.forward = encoded, guided
+        try:
+            return post(np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0]))
+        finally:
+            head.action_encoder.forward, head.action_decoder.forward = encode, decode
 
     def predict(self, observation):
         return self.predict_chunk(observation)[0]

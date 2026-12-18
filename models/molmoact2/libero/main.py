@@ -4,6 +4,7 @@ from rlmesh.numpy import Model
 
 
 class MolmoAct2(Model):
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=378, allow_upscale=True),
@@ -36,22 +37,41 @@ class MolmoAct2(Model):
         self.norm_tag, self.steps = norm_tag, steps
         print(f"molmoact2: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation):
+    def predict_chunk(self, observation, clip=1.0):
+        import itertools
+
         import torch
         from PIL import Image
 
-        with torch.inference_mode():
-            out = self.model.predict_action(
-                processor=self.processor,
-                images=[Image.fromarray(observation["image"]), Image.fromarray(observation["wrist_image"])],
-                task=observation["prompt"],
-                state=np.asarray(observation["state"], dtype=np.float32),
-                norm_tag=self.norm_tag,
-                inference_action_mode="continuous",
-                enable_depth_reasoning=False,
-                num_steps=self.steps,
-                normalize_language=True,
-            )
+        stats, expert = self.model._get_robot_stats(), self.model.model._require_action_expert()
+        velocity, ticks = expert.forward_with_context, itertools.count()
+
+        def guided(actions, timesteps, **kwargs):
+            v = velocity(actions, timesteps, **kwargs)
+            clean = (actions + (1 - next(ticks) / self.steps) * v)[0, :, :7].float().cpu().numpy()
+            real, one, zero = (stats.unnormalize_action(a, self.norm_tag) for a in (clean, np.ones_like(clean), np.zeros_like(clean)))
+            grad = torch.as_tensor(self.guide(real) * (one - zero), dtype=v.dtype, device=v.device)
+            v[0, :, :7] -= grad.clamp(-clip, clip)
+            return v
+
+        if self.guide is not None:
+            expert.forward_with_context = guided
+        try:
+            with torch.inference_mode():
+                out = self.model.predict_action(
+                    processor=self.processor,
+                    images=[Image.fromarray(observation["image"]), Image.fromarray(observation["wrist_image"])],
+                    task=observation["prompt"],
+                    state=np.asarray(observation["state"], dtype=np.float32),
+                    norm_tag=self.norm_tag,
+                    inference_action_mode="continuous",
+                    enable_depth_reasoning=False,
+                    num_steps=self.steps,
+                    normalize_language=True,
+                    enable_cuda_graph=self.guide is None,
+                )
+        finally:
+            expert.forward_with_context = velocity
         actions = out.actions.float().cpu().numpy() if torch.is_tensor(out.actions) else np.asarray(out.actions)
         return actions.reshape(-1, 7).astype(np.float32)
 

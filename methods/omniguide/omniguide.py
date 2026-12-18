@@ -1,0 +1,91 @@
+import argparse
+import importlib
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+from rlmesh import RunHooks
+from scipy.spatial.transform import Rotation
+
+from collision import CollisionGuide
+from perception import ObjectSegmenter, scene_cloud, task_targets
+from sdf import DistanceField
+from semantic import SemanticGuide, VLMPointer
+
+root = Path(__file__).resolve().parents[2]
+
+class OmniGuide(RunHooks):
+    def __init__(self, model, bddl, segmenter=None, pointer=None, semantic_weight=50.0, **params):
+        self.model, self.bddl, self.segmenter, self.pointer, self.semantic_weight, self.params = model, bddl, segmenter, pointer, semantic_weight, params
+
+    def transform_observation(self, observation, *, episode, step):
+        if step == 0:
+            targets = task_targets(str(observation["instruction"]), self.bddl) if self.segmenter else ()
+            cloud, _ = scene_cloud(observation, targets, self.segmenter)
+            self.collision = CollisionGuide(DistanceField(cloud), **self.params)
+            self.semantic = None
+            if self.pointer:
+                target, pixel, answer = self.pointer(observation)
+                self.semantic = SemanticGuide(target, weight=self.semantic_weight)
+                print(f"episode {episode}: pointer pixel={pixel} target={target.round(3).tolist()} answer={answer!r}")
+            self.model.guide = lambda chunk: self.collision(chunk) + (self.semantic(chunk) if self.semantic else 0)
+            self.lowest, self.collided = np.inf, False
+            print(f"episode {episode}: cloud={len(cloud)} targets={list(targets)}")
+        position = observation["robot0_eef_pos"]
+        self.collision.position = position
+        if self.semantic:
+            self.semantic.update(position, Rotation.from_quat(observation["robot0_eef_quat"]).as_matrix())
+        self.lowest = min(self.lowest, float(self.collision.field(position)[0]))
+
+    def on_step(self, event):
+        self.collided |= bool((event.info.get("safety") or {}).get("safelibero_collide"))
+
+    def on_episode_end(self, result):
+        frozen = f" target_reached={self.semantic.frozen}" if self.semantic else ""
+        print(f"  success={result.success} steps={result.steps} min_sdf={self.lowest:.3f} collision_calls={self.collision.active} collided={self.collided}{frozen}")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="python -m omniguide")
+    parser.add_argument("--model", default="smolvla")
+    parser.add_argument("--host", default="127.0.0.1:7457")
+    parser.add_argument("--tasks", type=int, nargs="+", default=[0])
+    parser.add_argument("--level", choices=["I", "II"], default="II")
+    parser.add_argument("--episodes", type=int, default=1)
+    parser.add_argument("--execution-horizon", type=int, default=1)
+    parser.add_argument("--weight", type=float, default=0.3)
+    parser.add_argument("--distance", type=float, default=0.15)
+    parser.add_argument("--clipseg", action="store_true")
+    parser.add_argument("--semantic", type=float, default=0.0)
+    parser.add_argument("--bddl", type=Path, default=root / "envs/safelibero/.vlsa-aegis")
+    parser.add_argument("--out", type=Path, default=root / "runs/omniguide")
+    parser.add_argument("--video", action="store_true")
+    args = parser.parse_args()
+    sys.path.insert(0, str(root))
+    from harness import eval as evaluate
+    from harness import repro
+
+    folder, target = repro.SERVICES[args.model][:2]
+    sys.path.insert(0, str(root / folder))
+    module, name = target.split(":")
+    model_class = getattr(importlib.import_module(module), name)
+    if not hasattr(model_class, "guide"):
+        parser.error(f"{args.model} has no guided denoising hook")
+    model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
+    pointer = VLMPointer() if args.semantic else None
+    hooks = [OmniGuide(model, args.bddl, ObjectSegmenter() if args.clipseg else None, pointer, args.semantic, weight=args.weight, distance=args.distance)]
+    args.out.mkdir(parents=True, exist_ok=True)
+    for task in args.tasks:
+        name = f"safelibero-{task}-{args.level}"
+        kwargs = {"task_suite": "safelibero_long", "task_id": task, "safety_level": args.level}
+        server = repro.serve("safelibero", ["--address", args.host, "--name", name, "--kwargs-json", json.dumps(kwargs)], args.out / f"{name}.log")
+        try:
+            result = evaluate.run(f"{args.host}/{name}", model, episodes=args.episodes, max_steps=520, out=args.out / f"task-{task}-{args.level}", execution_horizon=args.execution_horizon, video=args.video, hooks=hooks)
+            print(f"task {task}-{args.level}: success_rate={result.success_rate}")
+        finally:
+            repro.stop(server)
+
+
+if __name__ == "__main__":
+    main()

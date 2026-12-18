@@ -24,6 +24,7 @@ def fetch_code(code="MINT-SJTU/Evo-1", revision="619109fc6fa0d0904a8cbbe033c4b62
 
 class Evo1(Model):
     native_chunk = 50
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, channel_order="bgr"),
@@ -94,7 +95,7 @@ class Evo1(Model):
     def padded(self, values):
         return np.pad(np.asarray(values, dtype=np.float32), (0, self.width - len(values)))
 
-    def predict_chunk(self, observation):
+    def predict_chunk(self, observation, clip=1.0):
         import torch
         from PIL import Image
 
@@ -103,16 +104,42 @@ class Evo1(Model):
         state = np.asarray(observation["state"], dtype=np.float32)
         low, high = self.state_min[: len(state)], self.state_max[: len(state)]
         state = self.padded(np.clip(2 * (state - low) / (high - low + 1e-8) - 1, -1, 1))
-        with torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
-            action = self.model.run_inference(
-                images=images,
-                image_mask=self.image_mask,
-                prompt=observation["instruction"],
-                state_input=torch.tensor(state, device=self.torch_device)[None],
-                action_mask=self.action_mask,
-            )
+        head = self.model.action_head
+        encode, project = head.action_encoder.forward, head.mlp_head.forward
+        steps = head.config.num_inference_timesteps
+        seen = []
+
+        def post(action):
+            return ((action + 1) / 2 * (self.action_max - self.action_min + 1e-8) + self.action_min)[:, :7]
+
+        def encoded(action_seq, category_id):
+            seen.append(action_seq)
+            return encode(action_seq, category_id)
+
+        def guided(x, category_id):
+            v = project(x, category_id)
+            x_t = seen[-1]
+            clean = (x_t + (1 - (len(seen) - 1) / steps) * v.view(x_t.shape)).reshape(-1, self.width).float().cpu().numpy()
+            real = post(clean)
+            grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
+            v.view(x_t.shape)[0, :, :7] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            return v
+
+        if self.guide is not None:
+            head.action_encoder.forward, head.mlp_head.forward = encoded, guided
+        try:
+            with torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
+                action = self.model.run_inference(
+                    images=images,
+                    image_mask=self.image_mask,
+                    prompt=observation["instruction"],
+                    state_input=torch.tensor(state, device=self.torch_device)[None],
+                    action_mask=self.action_mask,
+                )
+        finally:
+            head.action_encoder.forward, head.mlp_head.forward = encode, project
         action = action.reshape(-1, self.width).float().cpu().numpy()
-        return ((action + 1) / 2 * (self.action_max - self.action_min + 1e-8) + self.action_min)[:, :7]
+        return post(action)
 
     def predict(self, observation):
         return self.predict_chunk(observation)[0]
