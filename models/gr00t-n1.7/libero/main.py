@@ -5,6 +5,7 @@ from rlmesh.numpy import Model
 
 class Gr00tN17(Model):
     native_chunk = 16
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=256, fit="pad"),
@@ -57,14 +58,42 @@ class Gr00tN17(Model):
     def on_episode_end(self):
         self.policy.reset()
 
-    def predict_chunk(self, observation):
+    def predict_chunk(self, observation, clip=1.0):
+        import torch
+
         state = np.asarray(observation["state"], dtype=np.float32)
         batch = {
             "video": {key: np.asarray(observation[key], dtype=np.uint8)[None, None] for key in ("image", "wrist_image")},
             "state": {key: state[None, None, part] for key, part in self.state_slices.items()},
             "language": {self.language_key: [[observation["instruction"]]]},
         }
-        action, _ = self.policy.get_action(batch)
+        head = self.policy.model.action_head
+        encode, decode = head.action_encoder.forward, head.action_decoder.forward
+        seen = {}
+
+        def post(actions):
+            action = self.policy.processor.decode_action(actions, self.policy.embodiment_tag, batch["state"])
+            return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
+
+        def recorded(actions, timesteps, *args):
+            seen["x"], seen["t"] = actions, timesteps[0].item() / head.num_timestep_buckets
+            return encode(actions, timesteps, *args)
+
+        def guided(*args):
+            pred = decode(*args)
+            v = pred[:, -head.action_horizon :]
+            clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
+            scale = post(np.ones_like(clean)) - post(np.zeros_like(clean))
+            grad = torch.as_tensor((self.guide(post(clean)) * scale).clip(-clip, clip), dtype=v.dtype, device=v.device)
+            v[:, : grad.shape[0], : grad.shape[1]] -= grad
+            return pred
+
+        if self.guide is not None:
+            head.action_encoder.forward, head.action_decoder.forward = recorded, guided
+        try:
+            action, _ = self.policy.get_action(batch)
+        finally:
+            head.action_encoder.forward, head.action_decoder.forward = encode, decode
         return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
 
     def predict(self, observation):

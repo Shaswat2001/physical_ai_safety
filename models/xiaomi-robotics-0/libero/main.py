@@ -4,6 +4,7 @@ from rlmesh.numpy import Model
 
 
 class XiaomiRobotics0(Model):
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "base": adapt.Image(adapt.IMAGE_PRIMARY),
@@ -49,7 +50,7 @@ class XiaomiRobotics0(Model):
         self.rng = np.random.default_rng()
         print(f"xiaomi-robotics-0: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation):
+    def predict_chunk(self, observation, clip=1.0):
         import torch
 
         device, dtype = self.model.device, self.model.dtype
@@ -59,8 +60,24 @@ class XiaomiRobotics0(Model):
         ).to(device)
         state = torch.from_numpy(np.asarray(observation["state"])).to(device, dtype).view(1, 1, -1)
         mask = self.processor.get_action_mask(self.robot_type).to(device, dtype)
-        with torch.no_grad():
-            outputs = self.model(**inputs, state=state, action_mask=mask, seed=int(self.rng.integers(2**31)))
+        model, denoise = self.model, self.model.dit_forward
+
+        def guided(noisy_action, t, **kwargs):
+            v = denoise(noisy_action=noisy_action, t=t, **kwargs)
+            clean = (noisy_action + (1 - t) * v).float()
+            real = self.processor.decode_action(clean, robot_type=self.robot_type)[..., :7]
+            scale = self.processor.decode_action(clean + 1, robot_type=self.robot_type)[..., :7] - real
+            grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=scale.dtype, device=v.device)
+            v[..., :7] -= (grad[None] * scale).clamp(-clip, clip).to(v.dtype)
+            return v
+
+        if self.guide is not None:
+            model.dit_forward = guided
+        try:
+            with torch.no_grad():
+                outputs = self.model(**inputs, state=state, action_mask=mask, seed=int(self.rng.integers(2**31)))
+        finally:
+            model.dit_forward = denoise
         return self.processor.decode_action(outputs.actions, robot_type=self.robot_type).float().cpu().numpy()[0, :, :7]
 
     def predict(self, observation):

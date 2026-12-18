@@ -23,6 +23,7 @@ def physbrain_code(code="Phys-Brain/PhysBrain-VLA", revision="ffcc6cbd11d30d6124
 
 class StarVLAGR1(StarVLA):
     native_chunk = 16
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"),
@@ -54,9 +55,32 @@ class StarVLAGR1(StarVLA):
         super().load(checkpoint, revision, weights, vlm, vlm_revision)
         self.parts = parts
 
-    def predict_chunk(self, observation):
+    def predict_chunk(self, observation, clip=1.0):
+        import torch
+
         state = np.concatenate([np.concatenate([np.sin(observation[part]), np.cos(observation[part])]) for part in self.parts])
-        return self.actions({"image": [np.asarray(observation["image"])], "lang": observation["prompt"], "state": state[None].astype(np.float32)})
+        head, step = self.model.action_model, {}
+        encode, decode = head.action_encoder.forward, head.action_decoder.forward
+
+        def encoded(actions, timesteps):
+            step.update(x=actions, t=timesteps[0] / head.num_timestep_buckets)
+            return encode(actions, timesteps)
+
+        def guided(hidden):
+            pred = decode(hidden)
+            v = pred[:, -step["x"].shape[1] :]
+            clean = (step["x"].float() + (1 - step["t"]) * v.float())[0].cpu().numpy()
+            real = self.norm.unapply_actions(clean).astype(np.float32)
+            scale = self.norm.unapply_actions(clean + 1) - real
+            v -= torch.as_tensor(self.guide(real) * scale, dtype=v.dtype, device=v.device).clamp(-clip, clip)
+            return pred
+
+        if self.guide is not None:
+            head.action_encoder.forward, head.action_decoder.forward = encoded, guided
+        try:
+            return self.actions({"image": [np.asarray(observation["image"])], "lang": observation["prompt"], "state": state[None].astype(np.float32)})
+        finally:
+            head.action_encoder.forward, head.action_decoder.forward = encode, decode
 
 
 class PhysBrainGR1(StarVLAGR1):

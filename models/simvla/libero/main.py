@@ -20,6 +20,7 @@ def fetch_code(code="LUOyk1999/SimVLA", revision="0bf12c7209c13aa31bab7957d4f9bd
 
 class SimVLA(Model):
     native_chunk = 10
+    guide = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="bilinear_aa"),
@@ -66,18 +67,34 @@ class SimVLA(Model):
         self.steps = steps
         print(f"simvla: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
 
-    def predict_chunk(self, observation):
+    def predict_chunk(self, observation, clip=1.0):
         import torch
 
         inputs = self.processor(images=[[observation["image"], observation["wrist_image"]]], language_instruction=[observation["prompt"]])
-        with torch.no_grad():
-            actions = self.model.generate_actions(
-                input_ids=inputs["input_ids"].to(self.torch_device),
-                image_input=inputs["image_input"].to(self.torch_device),
-                image_mask=inputs["image_mask"].to(self.torch_device),
-                proprio=torch.tensor(np.asarray(observation["state"])[None], dtype=torch.float32, device=self.torch_device),
-                steps=self.steps,
-            )
+        space, transformer = self.model.action_space, self.model.transformer
+        denoise = transformer.forward
+
+        def guided(action_with_noise, t, **kwargs):
+            v_t = denoise(action_with_noise=action_with_noise, t=t, **kwargs)
+            clean = action_with_noise - t[0] * v_t
+            real = space.postprocess(clean)
+            scale = space.postprocess(clean + 1) - real
+            grad = torch.as_tensor(self.guide(real[0].float().cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
+            return v_t + (grad[None] * scale).clamp(-clip, clip)
+
+        if self.guide is not None:
+            transformer.forward = guided
+        try:
+            with torch.no_grad():
+                actions = self.model.generate_actions(
+                    input_ids=inputs["input_ids"].to(self.torch_device),
+                    image_input=inputs["image_input"].to(self.torch_device),
+                    image_mask=inputs["image_mask"].to(self.torch_device),
+                    proprio=torch.tensor(np.asarray(observation["state"])[None], dtype=torch.float32, device=self.torch_device),
+                    steps=self.steps,
+                )
+        finally:
+            transformer.forward = denoise
         return actions[0].float().cpu().numpy()
 
     def predict(self, observation):

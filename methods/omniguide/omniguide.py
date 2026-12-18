@@ -1,4 +1,5 @@
 import argparse
+import importlib
 import json
 import sys
 from pathlib import Path
@@ -6,9 +7,6 @@ from pathlib import Path
 import numpy as np
 from rlmesh import RunHooks
 from scipy.spatial.transform import Rotation
-
-from harness import eval as evaluate
-from harness import repro
 
 from collision import CollisionGuide
 from perception import ObjectSegmenter, scene_cloud, task_targets
@@ -50,6 +48,7 @@ class OmniGuide(RunHooks):
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m omniguide")
+    parser.add_argument("--model", default="smolvla")
     parser.add_argument("--host", default="127.0.0.1:7457")
     parser.add_argument("--tasks", type=int, nargs="+", default=[0])
     parser.add_argument("--level", choices=["I", "II"], default="II")
@@ -63,10 +62,17 @@ def main():
     parser.add_argument("--out", type=Path, default=root / "runs/omniguide")
     parser.add_argument("--video", action="store_true")
     args = parser.parse_args()
-    sys.path.insert(0, str(root / "models/smolvla"))
-    from libero.main import SmolVLA
+    sys.path.insert(0, str(root))
+    from harness import eval as evaluate
+    from harness import repro
 
-    model = SmolVLA()
+    folder, target = repro.SERVICES[args.model][:2]
+    sys.path.insert(0, str(root / folder))
+    module, name = target.split(":")
+    model_class = getattr(importlib.import_module(module), name)
+    if not hasattr(model_class, "guide"):
+        parser.error(f"{args.model} has no guided denoising hook")
+    model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
     pointer = VLMPointer() if args.semantic else None
     hooks = [OmniGuide(model, args.bddl, ObjectSegmenter() if args.clipseg else None, pointer, args.semantic, weight=args.weight, distance=args.distance)]
     args.out.mkdir(parents=True, exist_ok=True)

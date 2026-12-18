@@ -3,6 +3,8 @@ from rlmesh.numpy import Model
 
 
 class ABot(Model):
+    guide = None
+
     def load(self, checkpoint, revision, weights, vlm="StarVLA/Qwen3-VL-4B-Instruct-Action", vlm_revision="ada21835b2a13ec0456d02f0b630e7ab91a43ef3", vggt=None, vggt_revision=None):
         import os
         import tempfile
@@ -30,8 +32,33 @@ class ABot(Model):
         self.stats = next(iter(stats.values()))["action"]
         print(f"{type(self).__name__.lower()}: loaded {checkpoint}@{revision[:7]} on cuda")
 
-    def normalized(self, example):
-        return np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0])
+    def normalized(self, example, clip=1.0):
+        import torch
+
+        head = self.model.action_model
+        encode, decode = head.action_encoder.forward, head.action_decoder.forward
+        width = len(self.stats["min"])
+        seen = {}
+
+        def recorded(actions, timesteps, *args):
+            seen["t"] = timesteps[0].item() / head.num_timestep_buckets
+            return encode(actions, timesteps, *args)
+
+        def guided(*args):
+            pred = decode(*args)
+            clean = pred[:, -head.action_horizon :, -width:]
+            real = clean.float().cpu().numpy()[0]
+            scale = self.unnormalize(np.ones_like(real)) - self.unnormalize(np.zeros_like(real))
+            grad = torch.as_tensor((self.guide(self.unnormalize(real)) * scale).clip(-clip, clip), dtype=pred.dtype, device=pred.device)
+            clean -= (1 - seen["t"]) * grad
+            return pred
+
+        if self.guide is not None:
+            head.action_encoder.forward, head.action_decoder.forward = recorded, guided
+        try:
+            return np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0])
+        finally:
+            head.action_encoder.forward, head.action_decoder.forward = encode, decode
 
     def unnormalize(self, actions):
         actions = np.clip(actions, -1, 1)

@@ -41,3 +41,7 @@ class RLDXLibero(RLDX):
             **{f"state.{key}": state[None, None, part] for key, part in self.state_slices.items()},
             "annotation.human.action.task_description": [observation["prompt"]],
         }
+
+    def post(self, actions):
+        action = self.policy.policy.processor.decode_action(actions, self.policy.policy.embodiment_tag)
+        return np.concatenate([action["eef_pos_delta"], action["eef_rot_delta"], 1.0 - action["gripper_close"]], axis=-1)[0].astype(np.float32)
