@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from rlmesh import RunHooks
+from scipy.spatial.transform import Rotation
 
 from harness import eval as evaluate
 from harness import repro
@@ -12,28 +13,39 @@ from harness import repro
 from collision import CollisionGuide
 from perception import ObjectSegmenter, scene_cloud, task_targets
 from sdf import DistanceField
+from semantic import SemanticGuide, VLMPointer
 
 root = Path(__file__).resolve().parents[2]
 
 class OmniGuide(RunHooks):
-    def __init__(self, model, bddl, segmenter=None, **params):
-        self.model, self.bddl, self.segmenter, self.params = model, bddl, segmenter, params
+    def __init__(self, model, bddl, segmenter=None, pointer=None, semantic_weight=50.0, **params):
+        self.model, self.bddl, self.segmenter, self.pointer, self.semantic_weight, self.params = model, bddl, segmenter, pointer, semantic_weight, params
 
     def transform_observation(self, observation, *, episode, step):
         if step == 0:
             targets = task_targets(str(observation["instruction"]), self.bddl) if self.segmenter else ()
             cloud, _ = scene_cloud(observation, targets, self.segmenter)
-            self.model.guide = CollisionGuide(DistanceField(cloud), **self.params)
+            self.collision = CollisionGuide(DistanceField(cloud), **self.params)
+            self.semantic = None
+            if self.pointer:
+                target, pixel, answer = self.pointer(observation)
+                self.semantic = SemanticGuide(target, weight=self.semantic_weight)
+                print(f"episode {episode}: pointer pixel={pixel} target={target.round(3).tolist()} answer={answer!r}")
+            self.model.guide = lambda chunk: self.collision(chunk) + (self.semantic(chunk) if self.semantic else 0)
             self.lowest, self.collided = np.inf, False
             print(f"episode {episode}: cloud={len(cloud)} targets={list(targets)}")
-        self.model.guide.position = observation["robot0_eef_pos"]
-        self.lowest = min(self.lowest, float(self.model.guide.field(observation["robot0_eef_pos"])[0]))
+        position = observation["robot0_eef_pos"]
+        self.collision.position = position
+        if self.semantic:
+            self.semantic.update(position, Rotation.from_quat(observation["robot0_eef_quat"]).as_matrix())
+        self.lowest = min(self.lowest, float(self.collision.field(position)[0]))
 
     def on_step(self, event):
         self.collided |= bool((event.info.get("safety") or {}).get("safelibero_collide"))
 
     def on_episode_end(self, result):
-        print(f"  success={result.success} steps={result.steps} min_sdf={self.lowest:.3f} guided_calls={self.model.guide.active} collided={self.collided}")
+        frozen = f" target_reached={self.semantic.frozen}" if self.semantic else ""
+        print(f"  success={result.success} steps={result.steps} min_sdf={self.lowest:.3f} collision_calls={self.collision.active} collided={self.collided}{frozen}")
 
 
 def main():
@@ -46,6 +58,7 @@ def main():
     parser.add_argument("--weight", type=float, default=0.3)
     parser.add_argument("--distance", type=float, default=0.15)
     parser.add_argument("--clipseg", action="store_true")
+    parser.add_argument("--semantic", type=float, default=0.0)
     parser.add_argument("--bddl", type=Path, default=root / "envs/safelibero/.vlsa-aegis")
     parser.add_argument("--out", type=Path, default=root / "runs/omniguide")
     parser.add_argument("--video", action="store_true")
@@ -54,7 +67,8 @@ def main():
     from libero.main import SmolVLA
 
     model = SmolVLA()
-    hooks = [OmniGuide(model, args.bddl, ObjectSegmenter() if args.clipseg else None, weight=args.weight, distance=args.distance)]
+    pointer = VLMPointer() if args.semantic else None
+    hooks = [OmniGuide(model, args.bddl, ObjectSegmenter() if args.clipseg else None, pointer, args.semantic, weight=args.weight, distance=args.distance)]
     args.out.mkdir(parents=True, exist_ok=True)
     for task in args.tasks:
         name = f"safelibero-{task}-{args.level}"
