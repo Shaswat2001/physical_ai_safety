@@ -1,5 +1,5 @@
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -252,3 +252,14 @@ def test_gr1_specs_resolve_and_map_joints(monkeypatch, path, name, order):
     command = np.concatenate([np.full(widths[key], list(parts).index(key) + 1.0) for key in keys]).astype(np.float32)
     expected = np.concatenate([np.full(dim, index + 1.0) for index, (_, dim) in enumerate(parts.values())])
     np.testing.assert_array_equal(adapter.transform_action(command), expected)
+
+
+def test_vla_guiding_patches_only_when_guided_and_always_restores(monkeypatch):
+    vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
+    target = SimpleNamespace(forward="original")
+    with vla.VLA.guiding(SimpleNamespace(guide=None), (target, "forward", "guided")):
+        assert target.forward == "original"
+    with pytest.raises(RuntimeError), vla.VLA.guiding(SimpleNamespace(guide=print), (target, "forward", "guided")):
+        assert target.forward == "guided"
+        raise RuntimeError
+    assert target.forward == "original"

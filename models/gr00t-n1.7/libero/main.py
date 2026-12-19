@@ -1,9 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, libero_action
 
-
-class Gr00tN17(Model):
+class Gr00tN17(VLA):
     native_chunk = 16
     guide = None
     spec = adapt.ModelSpec(
@@ -17,11 +16,7 @@ class Gr00tN17(Model):
             ),
             "instruction": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
-        ),
+        output=libero_action(range=(0.0, 1.0), invert=True, binary=True),
     )
 
     def load(
@@ -88,13 +83,6 @@ class Gr00tN17(Model):
             v[:, : grad.shape[0], : grad.shape[1]] -= grad
             return pred
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.action_decoder.forward = recorded, guided
-        try:
+        with self.guiding((head.action_encoder, "forward", recorded), (head.action_decoder, "forward", guided)):
             action, _ = self.policy.get_action(batch)
-        finally:
-            head.action_encoder.forward, head.action_decoder.forward = encode, decode
         return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

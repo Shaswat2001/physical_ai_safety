@@ -1,24 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, default_device, fetch_code, libero_action
 
-
-def fetch_code(code="LUOyk1999/SimVLA", revision="0bf12c7209c13aa31bab7957d4f9bd2acd703539"):
-    import io
-    import sys
-    import tarfile
-    import urllib.request
-    from pathlib import Path
-
-    root = Path.home() / ".cache" / "simvla" / f"SimVLA-{revision}"
-    if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{code}/archive/{revision}.tar.gz") as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter="data")
-    sys.path.insert(0, str(root))
-    return root
-
-
-class SimVLA(Model):
+class SimVLA(VLA):
     native_chunk = 10
     guide = None
     spec = adapt.ModelSpec(
@@ -32,11 +16,7 @@ class SimVLA(Model):
             ),
             "prompt": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-        ),
+        output=libero_action(range=(-1.0, 1.0)),
     )
 
     def load(
@@ -48,15 +28,18 @@ class SimVLA(Model):
         norm_stats="norm_stats/libero_norm.json",
         steps=10,
     ):
+        import sys
+
         import torch
         from huggingface_hub import snapshot_download
 
-        root = fetch_code()
+        root = fetch_code("LUOyk1999/SimVLA", "0bf12c7209c13aa31bab7957d4f9bd2acd703539")
+        sys.path.insert(0, str(root))
         from models import SmolVLMVLA, SmolVLMVLAConfig, SmolVLMVLAProcessor
 
         path = snapshot_download(checkpoint, revision=revision)
         vlm = snapshot_download(vlm, revision=vlm_revision)
-        self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        self.torch_device = default_device()
         config = SmolVLMVLAConfig.from_pretrained(path)
         config.smolvlm_model_path = vlm
         self.model = SmolVLMVLA.from_pretrained(path, config=config).to(self.torch_device).eval()
@@ -82,20 +65,12 @@ class SimVLA(Model):
             grad = torch.as_tensor(self.guide(real[0].float().cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
             return v_t + (grad[None] * scale).clamp(-clip, clip)
 
-        if self.guide is not None:
-            transformer.forward = guided
-        try:
-            with torch.no_grad():
-                actions = self.model.generate_actions(
-                    input_ids=inputs["input_ids"].to(self.torch_device),
-                    image_input=inputs["image_input"].to(self.torch_device),
-                    image_mask=inputs["image_mask"].to(self.torch_device),
-                    proprio=torch.tensor(np.asarray(observation["state"])[None], dtype=torch.float32, device=self.torch_device),
-                    steps=self.steps,
-                )
-        finally:
-            transformer.forward = denoise
+        with self.guiding((transformer, "forward", guided)), torch.no_grad():
+            actions = self.model.generate_actions(
+                input_ids=inputs["input_ids"].to(self.torch_device),
+                image_input=inputs["image_input"].to(self.torch_device),
+                image_mask=inputs["image_mask"].to(self.torch_device),
+                proprio=torch.tensor(np.asarray(observation["state"])[None], dtype=torch.float32, device=self.torch_device),
+                steps=self.steps,
+            )
         return actions[0].float().cpu().numpy()
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

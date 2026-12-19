@@ -99,7 +99,7 @@ def test_launch_drops_caller_pythonpath_and_libero_config(monkeypatch):
     for name, (folder, *_) in repro.SERVICES.items():
         command, env = repro.launch(name, [])
         assert command[:3] == ["uv", "run", "--no-sync"], command
-        assert "PYTHONPATH" not in env
+        assert env.get("PYTHONPATH") == (str((ROOT / "models/common").resolve()) if folder.startswith("models/") else None)
         assert env["LIBERO_CONFIG_PATH"] == str((ROOT / folder).resolve() / ".libero")
 
 

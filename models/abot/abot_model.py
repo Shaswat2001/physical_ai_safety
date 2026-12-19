@@ -1,8 +1,7 @@
 import numpy as np
-from rlmesh.numpy import Model
+from vla import VLA, unnormalize
 
-
-class ABot(Model):
+class ABot(VLA):
     guide = None
 
     def load(self, checkpoint, revision, weights, vlm="StarVLA/Qwen3-VL-4B-Instruct-Action", vlm_revision="ada21835b2a13ec0456d02f0b630e7ab91a43ef3", vggt=None, vggt_revision=None):
@@ -53,18 +52,8 @@ class ABot(Model):
             clean -= (1 - seen["t"]) * grad
             return pred
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.action_decoder.forward = recorded, guided
-        try:
+        with self.guiding((head.action_encoder, "forward", recorded), (head.action_decoder, "forward", guided)):
             return np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0])
-        finally:
-            head.action_encoder.forward, head.action_decoder.forward = encode, decode
 
     def unnormalize(self, actions):
-        actions = np.clip(actions, -1, 1)
-        low, high = np.asarray(self.stats["min"]), np.asarray(self.stats["max"])
-        mask = np.asarray(self.stats.get("mask", np.ones_like(low, dtype=bool)))
-        return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]
+        return unnormalize(actions, self.stats)

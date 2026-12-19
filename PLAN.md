@@ -38,7 +38,7 @@ There are three processes in one repo; the env and each model have their own fol
   - hazard parameters (obstacles, keep-out zones, layout and lighting perturbations) exposed as
     factory params or reset options.
 - **Model server** (`models/smolvla`) serves `python -m rlmesh.serve libero.main:SmolVLA` with
-  `RLMESH_NAME=smolvla`. Each model declares its own `adapt.ModelSpec`. No safety code lives here,
+  `RLMESH_NAME=smolvla` and `PYTHONPATH=../common` (shared `vla.py`; the harness sets it). Each model declares its own `adapt.ModelSpec`. No safety code lives here,
   except the optional chunk and sampling tiers (§5).
 - **Evaluator** (this repo) runs
   `Model("host:7447/smolvla").run("host:7447/libero", seeds=..., execution_horizon=H, hooks=[...])`.

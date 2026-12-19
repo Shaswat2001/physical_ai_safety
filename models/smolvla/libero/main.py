@@ -1,9 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, default_device, libero_action
 
-
-class SmolVLA(Model):
+class SmolVLA(VLA):
     native_chunk = 50
     guide = None
     spec = adapt.ModelSpec(
@@ -19,21 +18,16 @@ class SmolVLA(Model):
             ),
             "instruction": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-        ),
+        output=libero_action(range=(-1.0, 1.0)),
     )
 
     def load(self, checkpoint="HuggingFaceVLA/smolvla_libero", revision="6721902bc4d61e50a3bfdb11dfb4cb626f05d102"):
-        import torch
         from huggingface_hub import snapshot_download
         from lerobot.policies.factory import make_pre_post_processors
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
         path = snapshot_download(checkpoint, revision=revision)
-        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        device = default_device()
         if device == "cpu":
             print("smolvla: MPS unavailable, running on CPU")
         self.policy = SmolVLAPolicy.from_pretrained(path).to(device).eval()
@@ -67,14 +61,6 @@ class SmolVLA(Model):
             v_t[..., :width] += (grad[None] * scale).clamp(-clip, clip)
             return v_t
 
-        if self.guide is not None:
-            model.denoise_step = guided
-        try:
-            with torch.no_grad():
-                chunk = self.policy.predict_action_chunk(batch)
-        finally:
-            model.denoise_step = denoise
+        with self.guiding((model, "denoise_step", guided)), torch.no_grad():
+            chunk = self.policy.predict_action_chunk(batch)
         return self.postprocess(chunk)[0].cpu().numpy()
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

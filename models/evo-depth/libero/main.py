@@ -1,28 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, default_device, fetch_code, libero_action
 
-
-def fetch_code(code="MINT-SJTU/Evo-Depth", revision="617e3f901321573001a02ebb0e8e3ff8802122bd"):
-    import io
-    import tarfile
-    import urllib.request
-    from pathlib import Path
-
-    def inside(member, path):
-        try:
-            return tarfile.data_filter(member, path)
-        except tarfile.LinkOutsideDestinationError:
-            return None
-
-    root = Path.home() / ".cache" / "evo-depth" / f"Evo-Depth-{revision}"
-    if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{code}/archive/{revision}.tar.gz") as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter=inside)
-    return root
-
-
-class EvoDepth(Model):
+class EvoDepth(VLA):
     native_chunk = 50
     guide = None
     spec = adapt.ModelSpec(
@@ -36,11 +16,7 @@ class EvoDepth(Model):
             ),
             "prompt": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
-        ),
+        output=libero_action(range=(0.0, 1.0), invert=True, binary=True),
     )
 
     def load(
@@ -68,7 +44,7 @@ class EvoDepth(Model):
 
         if suite not in suites:
             raise ValueError(f"suite must be one of {suites}")
-        code = fetch_code() / "Evo_depth"
+        code = fetch_code("MINT-SJTU/Evo-Depth", "617e3f901321573001a02ebb0e8e3ff8802122bd") / "Evo_depth"
         sys.path.insert(0, str(code / "scripts"))
         ours = sys.modules.pop("model", None)
         sys.modules["model"] = types.ModuleType("model")
@@ -80,7 +56,7 @@ class EvoDepth(Model):
         (store / "depth-anything").mkdir()
         (store / "depth-anything" / "da3-base").symlink_to(snapshot_download(depth, revision=depth_revision))
         os.chdir(store)
-        self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        self.torch_device = default_device()
         config = json.loads((path / "config.json").read_text())
         config.update(
             device=self.torch_device,
@@ -137,21 +113,13 @@ class EvoDepth(Model):
             v.view(x_t.shape)[0, :, :7] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
             return v
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.mlp_head.forward = encoded, guided
-        try:
-            with torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
-                action = self.model.run_inference(
-                    images=images,
-                    image_mask=self.image_mask,
-                    prompt=observation["prompt"],
-                    state_input=torch.tensor(state, device=self.torch_device)[None],
-                    action_mask=self.action_mask,
-                )
-        finally:
-            head.action_encoder.forward, head.mlp_head.forward = encode, project
+        with self.guiding((head.action_encoder, "forward", encoded), (head.mlp_head, "forward", guided)), torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
+            action = self.model.run_inference(
+                images=images,
+                image_mask=self.image_mask,
+                prompt=observation["prompt"],
+                state_input=torch.tensor(state, device=self.torch_device)[None],
+                action_mask=self.action_mask,
+            )
         action = action.reshape(-1, self.width).float().cpu().numpy()
         return post(action)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

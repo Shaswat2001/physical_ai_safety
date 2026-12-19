@@ -1,6 +1,5 @@
 import torch.nn as nn
 
-
 class Block(nn.Module):
     def __init__(self, dim):
         super().__init__()
@@ -8,7 +7,6 @@ class Block(nn.Module):
 
     def forward(self, x):
         return x + self.ffn(x)
-
 
 class MLPResNet(nn.Module):
     def __init__(self, input_dim, hidden_dim, output_dim):
@@ -25,7 +23,6 @@ class MLPResNet(nn.Module):
             x = block(x)
         return self.fc2(self.layer_norm2(x))
 
-
 class L1RegressionActionHead(nn.Module):
     def __init__(self, dim):
         super().__init__()
@@ -33,7 +30,6 @@ class L1RegressionActionHead(nn.Module):
 
     def predict_action(self, hidden):
         return self.model(hidden.reshape(hidden.shape[0], 8, -1))
-
 
 class ProprioProjector(nn.Module):
     def __init__(self, dim):

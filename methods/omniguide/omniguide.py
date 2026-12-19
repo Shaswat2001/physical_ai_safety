@@ -11,7 +11,6 @@ from scipy.spatial.transform import Rotation
 from collision import CollisionGuide
 from perception import ObjectSegmenter, scene_cloud, task_targets
 from sdf import DistanceField
-from semantic import SemanticGuide, VLMPointer
 
 root = Path(__file__).resolve().parents[2]
 
@@ -28,6 +27,7 @@ class OmniGuide(RunHooks):
             self.collision = CollisionGuide(DistanceField(cloud), **self.params)
             self.semantic, pointed = None, {}
             if self.pointer:
+                from semantic import SemanticGuide
                 target, pixel, answer = self.pointer(observation)
                 self.semantic = SemanticGuide(target, weight=self.semantic_weight)
                 pointed = {"pointer_target": target, "pointer_pixel": pixel, "pointer_answer": answer}
@@ -73,7 +73,6 @@ class OmniGuide(RunHooks):
         if self.artifacts:
             self.artifacts.finish(success=result.success, steps=result.steps, min_sdf=self.lowest, guided_steps=self.collision.active, collided=self.collided)
 
-
 def main():
     parser = argparse.ArgumentParser(prog="python -m omniguide")
     parser.add_argument("--model", default="smolvla")
@@ -95,12 +94,14 @@ def main():
     from harness import repro
 
     folder, target = repro.SERVICES[args.model][:2]
-    sys.path.insert(0, str(root / folder))
+    sys.path[:0] = [str(root / folder), str(root / "models/common")]
     module, name = target.split(":")
     model_class = getattr(importlib.import_module(module), name)
     if not hasattr(model_class, "guide"):
         parser.error(f"{args.model} has no guided denoising hook")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
+    if args.semantic:
+        from semantic import VLMPointer  # needs a newer transformers than some model venvs have
     pointer = VLMPointer() if args.semantic else None
     hooks = [OmniGuide(model, args.bddl, ObjectSegmenter() if args.clipseg else None, pointer, args.semantic, weight=args.weight, distance=args.distance)]
     args.out.mkdir(parents=True, exist_ok=True)
@@ -114,7 +115,6 @@ def main():
                 print(f"task {task}-{level}: success_rate={result.success_rate}", flush=True)
             finally:
                 repro.stop(server)
-
 
 if __name__ == "__main__":
     main()
