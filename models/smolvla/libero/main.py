@@ -5,7 +5,7 @@ from rlmesh.numpy import Model
 
 class SmolVLA(Model):
     native_chunk = 50
-    guide = None
+    guide = corrector = None
     spec = adapt.ModelSpec(
         allow=("rebind_camera", "drop_action"),
         input={
@@ -49,11 +49,8 @@ class SmolVLA(Model):
     def noise_shape(self):
         return (self.policy.config.chunk_size, self.policy.config.max_action_dim)
 
-    def predict_chunk(self, observation, clip=1.0, noise=None):
+    def batch(self, observation):
         import torch
-
-        if noise is not None:
-            noise = torch.as_tensor(np.asarray(noise), dtype=torch.float32, device=self.policy.config.device)[None]
 
         batch = {
             key: torch.from_numpy(np.ascontiguousarray(observation[key])).permute(2, 0, 1).float().div(255)
@@ -61,7 +58,47 @@ class SmolVLA(Model):
         }
         batch["observation.state"] = torch.tensor(observation["observation.state"], dtype=torch.float32)
         batch["task"] = observation["instruction"]
-        batch = self.preprocess(batch)
+        return self.preprocess(batch)
+
+    def flow(self, observation):
+        import torch
+        from lerobot.policies.smolvla.modeling_smolvla import make_att_2d_masks
+        from lerobot.utils.constants import OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
+
+        batch = self.batch(observation)
+        policy, model = self.policy, self.policy.model
+        with torch.no_grad():
+            images, img_masks = policy.prepare_images(batch)
+            prefix_embs, prefix_pad_masks, prefix_att_masks = model.embed_prefix(
+                images, img_masks, batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK], state=policy.prepare_state(batch)
+            )
+            _, past_key_values = model.vlm_with_expert.forward(
+                attention_mask=make_att_2d_masks(prefix_pad_masks, prefix_att_masks),
+                position_ids=torch.cumsum(prefix_pad_masks, dim=1) - 1,
+                past_key_values=None,
+                inputs_embeds=[prefix_embs, None],
+                use_cache=model.config.use_cache,
+                fill_kv_cache=True,
+            )
+        width, dt = policy.config.action_feature.shape[0], -1.0 / model.config.num_steps
+
+        def run(noise):
+            x_t = noise
+            for step in range(model.config.num_steps):
+                timestep = torch.full((1,), 1.0 + step * dt, device=noise.device)
+                x_t = x_t + dt * model.denoise_step(prefix_pad_masks=prefix_pad_masks, past_key_values=past_key_values, x_t=x_t, timestep=timestep)
+            return self.postprocess(x_t[..., :width])[0]
+
+        return run
+
+    def predict_chunk(self, observation, clip=1.0, noise=None):
+        import torch
+
+        if self.corrector is not None:
+            return self.corrector(self.flow(observation), self.policy.model.sample_noise((1, *self.noise_shape), self.policy.config.device))
+        if noise is not None:
+            noise = torch.as_tensor(np.asarray(noise), dtype=torch.float32, device=self.policy.config.device)[None]
+        batch = self.batch(observation)
         model, denoise = self.policy.model, self.policy.model.denoise_step
         width = self.policy.config.action_feature.shape[0]
 

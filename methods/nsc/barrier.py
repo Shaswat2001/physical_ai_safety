@@ -55,7 +55,7 @@ class Barrier:
         self.position, self.rotation = torch.as_tensor(position, dtype=torch.float64), torch.as_tensor(rotation, dtype=torch.float64)
 
     def clearances(self, chunk):
-        actions = chunk[: self.steps, :3].to(torch.float64)
+        actions = chunk[: self.steps, :3].cpu().double()
         positions = self.position + torch.cumsum(actions * self.gain, 0)
         centers = positions[:, None] + (self.offsets @ self.rotation.T)[None]
         body_shapes = shape(self.rotation, self.body_axes)
