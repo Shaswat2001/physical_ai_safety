@@ -97,7 +97,7 @@ def main():
     sys.path[:0] = [str(root / folder), str(root / "models/common")]
     module, name = target.split(":")
     model_class = getattr(importlib.import_module(module), name)
-    if not hasattr(model_class, "guide"):
+    if not model_class.steerable:
         parser.error(f"{args.model} has no guided denoising hook")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
     if args.semantic:

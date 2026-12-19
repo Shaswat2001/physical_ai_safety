@@ -4,7 +4,7 @@ from vla import VLA, default_device, fetch_code, libero_action
 
 class SimVLA(VLA):
     native_chunk = 10
-    guide = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="bilinear_aa"),
@@ -57,15 +57,24 @@ class SimVLA(VLA):
         space, transformer = self.model.action_space, self.model.transformer
         denoise = transformer.forward
 
-        def guided(action_with_noise, t, **kwargs):
-            v_t = denoise(action_with_noise=action_with_noise, t=t, **kwargs)
-            clean = action_with_noise - t[0] * v_t
-            real = space.postprocess(clean)
-            scale = space.postprocess(clean + 1) - real
-            grad = torch.as_tensor(self.guide(real[0].float().cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
-            return v_t + (grad[None] * scale).clamp(-clip, clip)
+        def real_units(x):
+            real = space.postprocess(x)
+            return real, space.postprocess(x + 1) - real
 
-        with self.guiding((transformer, "forward", guided)), torch.no_grad():
+        def steered(action_with_noise, t, **kwargs):
+            v_t = denoise(action_with_noise=action_with_noise, t=t, **kwargs)
+            if self.guide is not None:
+                real, scale = real_units(action_with_noise - t[0] * v_t)
+                grad = torch.as_tensor(self.guide(real[0].float().cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
+                v_t = v_t + (grad[None] * scale).clamp(-clip, clip)
+            if self.project is not None:
+                dt = -1.0 / self.steps
+                real, scale = real_units(action_with_noise + dt * v_t)
+                v_t = v_t.clone()
+                v_t[0, :, :3] += torch.as_tensor(self.projection(real[0].float().cpu().numpy(), scale[0].float().cpu().numpy(), dt), dtype=v_t.dtype, device=v_t.device)
+            return v_t
+
+        with self.guiding((transformer, "forward", steered)), torch.no_grad():
             actions = self.model.generate_actions(
                 input_ids=inputs["input_ids"].to(self.torch_device),
                 image_input=inputs["image_input"].to(self.torch_device),

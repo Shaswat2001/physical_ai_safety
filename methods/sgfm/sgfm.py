@@ -56,7 +56,7 @@ def main():
     sys.path[:0] = [str(root / folder), str(root / "models/common")]
     module, name = target.split(":")
     model_class = getattr(importlib.import_module(module), name)
-    if not hasattr(model_class, "project"):
+    if not model_class.steerable:
         parser.error(f"{args.model} has no per-step projection hook")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
     hooks = [SGFM(model, radius=args.radius, margin=args.margin, gamma=args.gamma)]

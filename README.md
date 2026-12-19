@@ -24,7 +24,7 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
 | `methods/omniguide` | OmniGuide ([2603.10052](https://arxiv.org/abs/2603.10052)): energy guidance inside the policy's denoising loop. Scene point cloud from RGB-D minus the robot and the task objects (sim masks, or CLIPSeg), occupancy grid + signed distance field, repulsive energy on the end-effector trajectory, VLM-pointed (Qwen2.5-VL) attractive target with gripper orientation term, applied through SmolVLA's guided denoising hook. |
-| `methods/sgfm` | Safety-guided flow matching ([2607.01378](https://arxiv.org/abs/2607.01378)): after every Euler step, the noisy chunk's end-effector path (ellipsoid vs sphere obstacles from SafeLIBERO ground truth) is projected onto a trajectory-level discrete CBF by min-norm SLSQP. SmolVLA only. |
+| `methods/sgfm` | Safety-guided flow matching ([2607.01378](https://arxiv.org/abs/2607.01378)): after every Euler step, the noisy chunk's end-effector path (ellipsoid vs sphere obstacles from SafeLIBERO ground truth) is projected onto a trajectory-level discrete CBF by min-norm SLSQP. Every LIBERO flow model has the `project` hook. |
 | `methods/latent_safety` | Latent Safety Filters ([2502.00935](https://arxiv.org/abs/2502.00935)): DINO-WM world model, latent failure classifier, HJ reachability value + safety policy via DDPG, least-restrictive filter. |
 | `tests/` | Root tests (layout, harness, report, model specs). |
 | `docs/` | Methods catalog, metrics spec, SafeLIBERO baseline and hazards write-ups. |
@@ -89,10 +89,16 @@ Every flow/diffusion model has the same hook: a `guide` attribute that gets the 
 uv run --no-sync --with scipy --directory models/simvla python ../../methods/omniguide/omniguide.py --model simvla --tasks 0 --levels II
 ```
 
-**SGFM** reads obstacle positions from the SafeLIBERO observation (`obstacle_positions`, spheres of `--radius`), and at each SmolVLA denoising step corrects the noisy chunk so B_j ≥ (1−γ)B_{j−1} along the predicted path (end-effector ellipsoid 0.06×0.12×0.11 m, margin 1 cm, γ 0.9, as in the paper).
+**SGFM** reads obstacle positions from the SafeLIBERO observation (`obstacle_positions`, spheres of `--radius`), and at each denoising step corrects the noisy chunk so B_j ≥ (1−γ)B_{j−1} along the predicted path (end-effector ellipsoid 0.06×0.12×0.11 m, margin 1 cm, γ 0.9, as in the paper).
 
 ```sh
 uv run --directory methods/sgfm python -m sgfm --tasks 0 --levels II --episodes 1 --video
+```
+
+Other LIBERO flow models (simvla, evo1, evo-depth, being-h05, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, rldx, abot) run the method in their own venv:
+
+```sh
+uv run --no-sync --with scipy --directory models/simvla python ../../methods/sgfm/sgfm.py --model simvla --tasks 0 --levels II
 ```
 
 **Latent safety filter** learns the failure set and its backward reachable set in the latent space of a world model, then overrides the policy when the value of the imagined next latent drops below `epsilon`. Training is three steps on episode folders of `agentview_image.npy`, `robot0_eye_in_hand_image.npy`, `state.npy`, `action.npy` (and `failure.npy` for the classifier):

@@ -4,7 +4,7 @@ from vla import VLA, default_device, libero_action
 
 class SmolVLA(VLA):
     native_chunk = 50
-    guide = project = None
+    steerable = True
     spec = adapt.ModelSpec(
         allow=("rebind_camera", "drop_action"),
         input={
@@ -66,8 +66,7 @@ class SmolVLA(VLA):
             if self.project is not None:
                 dt = -1.0 / self.policy.config.num_steps
                 real, scale = real_units(x_t + dt * v_t)
-                corrected = torch.as_tensor(self.project(real[0].cpu().numpy()), dtype=real.dtype, device=real.device)
-                v_t[0, :, :3] += ((corrected - real[0])[:, :3] / scale[0, :, :3] / dt).to(v_t.dtype)
+                v_t[0, :, :3] += torch.as_tensor(self.projection(real[0].cpu().numpy(), scale[0].cpu().numpy(), dt), dtype=v_t.dtype, device=v_t.device)
             return v_t
 
         with self.guiding((model, "denoise_step", steered)), torch.no_grad():

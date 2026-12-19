@@ -3,7 +3,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
 
 class MolmoAct2(VLA):
-    guide = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=378, allow_upscale=True),
@@ -41,15 +41,25 @@ class MolmoAct2(VLA):
         stats, expert = self.model._get_robot_stats(), self.model.model._require_action_expert()
         velocity, ticks = expert.forward_with_context, itertools.count()
 
-        def guided(actions, timesteps, **kwargs):
+        def real_units(x):
+            x = x[0, :, :7].float().cpu().numpy()
+            real, one, zero = (stats.unnormalize_action(a, self.norm_tag) for a in (x, np.ones_like(x), np.zeros_like(x)))
+            return real, one - zero
+
+        def steered(actions, timesteps, **kwargs):
             v = velocity(actions, timesteps, **kwargs)
-            clean = (actions + (1 - next(ticks) / self.steps) * v)[0, :, :7].float().cpu().numpy()
-            real, one, zero = (stats.unnormalize_action(a, self.norm_tag) for a in (clean, np.ones_like(clean), np.zeros_like(clean)))
-            grad = torch.as_tensor(self.guide(real) * (one - zero), dtype=v.dtype, device=v.device)
-            v[0, :, :7] -= grad.clamp(-clip, clip)
+            tick = next(ticks)
+            if self.guide is not None:
+                real, scale = real_units(actions + (1 - tick / self.steps) * v)
+                grad = torch.as_tensor(self.guide(real) * scale, dtype=v.dtype, device=v.device)
+                v[0, :, :7] -= grad.clamp(-clip, clip)
+            if self.project is not None:
+                noisy = (actions + v / self.steps)[0, :, :7].float().cpu().numpy()
+                offset, scale = real_units(torch.zeros_like(actions))
+                v[0, :, :3] += torch.as_tensor(self.projection(offset + scale * noisy, scale, 1 / self.steps), dtype=v.dtype, device=v.device)
             return v
 
-        with self.guiding((expert, "forward_with_context", guided)), torch.inference_mode():
+        with self.guiding((expert, "forward_with_context", steered)), torch.inference_mode():
             out = self.model.predict_action(
                 processor=self.processor,
                 images=[Image.fromarray(observation["image"]), Image.fromarray(observation["wrist_image"])],
@@ -60,7 +70,7 @@ class MolmoAct2(VLA):
                 enable_depth_reasoning=False,
                 num_steps=self.steps,
                 normalize_language=True,
-                enable_cuda_graph=self.guide is None,
+                enable_cuda_graph=self.guide is None and self.project is None,
             )
         actions = out.actions.float().cpu().numpy() if torch.is_tensor(out.actions) else np.asarray(out.actions)
         return actions.reshape(-1, 7).astype(np.float32)

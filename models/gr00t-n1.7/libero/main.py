@@ -4,7 +4,7 @@ from vla import VLA, libero_action
 
 class Gr00tN17(VLA):
     native_chunk = 16
-    guide = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=256, fit="pad"),
@@ -74,15 +74,23 @@ class Gr00tN17(VLA):
             seen["x"], seen["t"] = actions, timesteps[0].item() / head.num_timestep_buckets
             return encode(actions, timesteps, *args)
 
-        def guided(*args):
+        def steered(*args):
             pred = decode(*args)
             v = pred[:, -head.action_horizon :]
-            clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
-            scale = post(np.ones_like(clean)) - post(np.zeros_like(clean))
-            grad = torch.as_tensor((self.guide(post(clean)) * scale).clip(-clip, clip), dtype=v.dtype, device=v.device)
-            v[:, : grad.shape[0], : grad.shape[1]] -= grad
+            if self.guide is not None:
+                clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
+                scale = post(np.ones_like(clean)) - post(np.zeros_like(clean))
+                grad = torch.as_tensor((self.guide(post(clean)) * scale).clip(-clip, clip), dtype=v.dtype, device=v.device)
+                v[:, : grad.shape[0], : grad.shape[1]] -= grad
+            if self.project is not None:
+                dt = 1.0 / head.num_inference_timesteps
+                noisy = (seen["x"] + dt * v).float().cpu().numpy()
+                offset = post(np.zeros_like(noisy))
+                scale = post(np.ones_like(noisy)) - offset
+                correction = self.projection(offset + scale * noisy[0, : len(offset), : offset.shape[1]], scale, dt)
+                v[0, : len(correction), :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             return pred
 
-        with self.guiding((head.action_encoder, "forward", recorded), (head.action_decoder, "forward", guided)):
+        with self.guiding((head.action_encoder, "forward", recorded), (head.action_decoder, "forward", steered)):
             action, _ = self.policy.get_action(batch)
         return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
