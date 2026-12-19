@@ -1,8 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
+from vla import libero_action
 
 from abot_model import ABot
-
 
 class ABotLibero(ABot):
     native_chunk = 10
@@ -12,11 +12,7 @@ class ABotLibero(ABot):
             "wrist_image": adapt.Image(adapt.IMAGE_WRIST, size=224, resample="area"),
             "prompt": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
-        ),
+        output=libero_action(range=(0.0, 1.0), invert=True, binary=True),
     )
 
     def load(

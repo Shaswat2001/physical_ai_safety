@@ -1,8 +1,7 @@
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, libero_action
 
-
-class OpenPI(Model):
+class OpenPI(VLA):
     native_chunk = 10
     guide = None
     spec = adapt.ModelSpec(
@@ -16,11 +15,7 @@ class OpenPI(Model):
             ),
             "prompt": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-        ),
+        output=libero_action(range=(-1.0, 1.0)),
     )
 
     def load(self, checkpoint="gs://openpi-assets/checkpoints/pi05_libero", config="pi05_libero"):
@@ -38,7 +33,7 @@ class OpenPI(Model):
         import numpy as np
         from openpi.shared import nnx_utils
 
-        policy, sample, loop = self.policy, self.policy._sample_actions, jax.lax.while_loop
+        policy, loop = self.policy, jax.lax.while_loop
         state = np.asarray(observation["observation/state"])
 
         def post(actions):
@@ -64,11 +59,5 @@ class OpenPI(Model):
 
         if clip not in self.samplers:
             self.samplers[clip] = nnx_utils.module_jit(policy._model.sample_actions)
-        jax.lax.while_loop, policy._sample_actions = guided_loop, self.samplers[clip]
-        try:
+        with self.guiding((jax.lax, "while_loop", guided_loop), (policy, "_sample_actions", self.samplers[clip])):
             return policy.infer(observation)["actions"]
-        finally:
-            jax.lax.while_loop, policy._sample_actions = loop, sample
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

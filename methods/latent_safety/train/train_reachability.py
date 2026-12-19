@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from classifier import FailureClassifier
 from reachability import IMAGES, Actor, Critic, current, imagine, latent_dim, margin
 from train.train_world_model import load
-from world_model import Encoder, WorldModel
+from world_model import Encoder, WorldModel, default_device
 
 def start(episodes, size, encoder, mean, std, history, device):
     picks = [(e, np.random.randint(1, len(episodes[e]["action"]) - history + 1)) for e in np.random.randint(len(episodes), size=size)]
@@ -39,7 +39,7 @@ def main():
     parser.add_argument("--noise", type=float, default=0.1)
     args = parser.parse_args()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    device = default_device()
 
     checkpoint = torch.load(args.world_model, map_location=device)
     model = WorldModel(checkpoint["state_dim"], checkpoint["action_dim"], history=args.history).to(device).eval()

@@ -1,29 +1,11 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, gr1_spec, gr1_state, unnormalize
 
-
-class LDA(Model):
+class LDA(VLA):
     native_chunk = 16
     guide = None
-    spec = adapt.ModelSpec(
-        input={
-            "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area", stack=2, stride=5),
-            "left_arm": adapt.State(adapt.JOINT_POS, part=adapt.LEFT_ARM),
-            "right_arm": adapt.State(adapt.JOINT_POS, part=adapt.RIGHT_ARM),
-            "left_hand": adapt.State(adapt.GRIPPER_POS, part=adapt.LEFT_ARM),
-            "right_hand": adapt.State(adapt.GRIPPER_POS, part=adapt.RIGHT_ARM),
-            "waist": adapt.State(adapt.JOINT_POS, part=adapt.TORSO),
-            "prompt": adapt.Text(adapt.INSTRUCTION),
-        },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.LEFT_ARM, dim=7),
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.RIGHT_ARM, dim=7),
-            adapt.Actuator(adapt.ACTION_GRIPPER, part=adapt.LEFT_ARM, dim=6),
-            adapt.Actuator(adapt.ACTION_GRIPPER, part=adapt.RIGHT_ARM, dim=6),
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.TORSO, dim=3),
-        ),
-    )
+    spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area", stack=2, stride=5))
 
     def load(
         self,
@@ -63,7 +45,7 @@ class LDA(Model):
     def predict_chunk(self, observation, *, parts=("left_arm", "right_arm", "left_hand", "right_hand", "waist"), clip=1.0):
         import torch
 
-        state = np.concatenate([np.concatenate([np.sin(observation[part]), np.cos(observation[part])]) for part in parts])
+        state = gr1_state(observation, parts)
         example = {
             "image": list(np.asarray(observation["image"])),
             "lang": observation["prompt"],
@@ -75,10 +57,6 @@ class LDA(Model):
         head, step = self.model.action_model, {}
         encode, decode = head.action_encoder.forward, head.action_decoder.forward
 
-        def post(raw):
-            actions = np.clip(raw[:, : len(low)], -1, 1)
-            return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
-
         def encoded(actions, timesteps, *args):
             step.update(x=actions, t=timesteps[0] / head.num_timestep_buckets)
             return encode(actions, timesteps, *args)
@@ -87,16 +65,9 @@ class LDA(Model):
             pred = decode(hidden, *args)
             v = pred[:, -step["x"].shape[1] :]
             clean = (step["x"].float() + (1 - step["t"]) * v.float())[0].cpu().numpy()
-            grad = self.guide(post(clean)) * np.where(mask, (high - low) / 2, 1)
+            grad = self.guide(unnormalize(clean, self.stats)) * np.where(mask, (high - low) / 2, 1)
             v[..., : len(low)] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device).clamp(-clip, clip)
             return pred
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.action_decoder.forward = encoded, guided
-        try:
-            return post(np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0]))
-        finally:
-            head.action_encoder.forward, head.action_decoder.forward = encode, decode
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]
+        with self.guiding((head.action_encoder, "forward", encoded), (head.action_decoder, "forward", guided)):
+            return unnormalize(np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0]), self.stats)

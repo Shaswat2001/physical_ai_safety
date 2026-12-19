@@ -39,14 +39,12 @@ class VLMPointer:
         points = back_project(depth, observation[f"{self.camera}_intrinsic"], observation[f"{self.camera}_extrinsic"], mask)
         return np.median(points, 0), (u, v), answer
 
-
 def rotation(vectors, eps=1e-8):
     angle = vectors.norm(dim=-1, keepdim=True).unsqueeze(-1) + eps
     x, y, z = (vectors / angle[..., 0]).unbind(-1)
     zero = torch.zeros_like(x)
     k = torch.stack([zero, -z, y, z, zero, -x, -y, x, zero], -1).reshape(*vectors.shape[:-1], 3, 3)
     return torch.eye(3, dtype=vectors.dtype) + angle.sin() * k + (1 - angle.cos()) * k @ k
-
 
 class SemanticGuide:
     def __init__(self, target, gain=(0.013, 0.013, 0.013), rotation_gain=0.08, weight=50.0, orientation=0.02, steps=10, freeze=0.1, axis=(0.0, 0.0, 1.0)):

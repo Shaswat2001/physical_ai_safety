@@ -1,7 +1,6 @@
 import numpy as np
 from scipy.ndimage import distance_transform_edt, map_coordinates
 
-
 class DistanceField:
     def __init__(self, cloud, voxel=0.01, padding=0.3):
         self.voxel, self.origin = voxel, np.asarray(cloud).min(0) - padding

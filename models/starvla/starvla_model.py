@@ -1,8 +1,7 @@
 import numpy as np
-from rlmesh.numpy import Model
+from vla import VLA, default_device
 
-
-class StarVLA(Model):
+class StarVLA(VLA):
     def load(self, checkpoint, revision, weights, vlm, vlm_revision):
         import tempfile
         from pathlib import Path
@@ -22,7 +21,7 @@ class StarVLA(Model):
         config.framework.qwenvl.base_vlm = snapshot_download(vlm, revision=vlm_revision)
         OmegaConf.save(config, run / "config.yaml")
         path = str(run / "checkpoints" / Path(weights).name)
-        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        device = default_device()
         self.norm = PolicyNormProcessor(path)
         self.model = baseframework.from_pretrained(path).to(torch.bfloat16).to(device).eval()
         print(f"{type(self).__name__.lower()}: loaded {checkpoint}@{revision[:7]} on {device}")
@@ -30,6 +29,3 @@ class StarVLA(Model):
     def actions(self, example, **options):
         output = self.model.predict_action(examples=[example], **options)
         return self.norm.unapply_actions(np.asarray(output["normalized_actions"])[0]).astype(np.float32)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

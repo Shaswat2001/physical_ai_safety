@@ -1,8 +1,7 @@
 import numpy as np
-from rlmesh.numpy import Model
+from vla import VLA
 
-
-class RLDX(Model):
+class RLDX(VLA):
     guide = None
 
     def load(self, checkpoint, revision, vlm="RLWRLD/RLDX-1-VLM", vlm_revision="4b9f870d1287e0d38d7eb1445e6d8c60afe66dd7"):
@@ -50,13 +49,6 @@ class RLDX(Model):
             v[:, : grad.shape[0], : grad.shape[1]] -= grad
             return pred
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.action_decoder.forward = recorded, guided
-        try:
+        with self.guiding((head.action_encoder, "forward", recorded), (head.action_decoder, "forward", guided)):
             action, _ = self.policy.get_action(self.batch(observation), {"session_ids": ["default"]})
-        finally:
-            head.action_encoder.forward, head.action_decoder.forward = encode, decode
         return np.concatenate([action[f"action.{key}"] for key in self.action_keys], axis=-1)[0].astype(np.float32)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

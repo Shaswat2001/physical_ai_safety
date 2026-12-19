@@ -1,22 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, fetch_code, libero_action
 
-
-def fetch_code(code="BeingBeyond/Being-H", revision="292ef8687c4f0c2870ec2435438ce9e0e443a83c"):
-    import io
-    import tarfile
-    import urllib.request
-    from pathlib import Path
-
-    root = Path.home() / ".cache" / "being-h" / f"Being-H-{revision}"
-    if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{code}/archive/{revision}.tar.gz") as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter="data")
-    return root
-
-
-class BeingH05(Model):
+class BeingH05(VLA):
     native_chunk = 15
     guide = None
     spec = adapt.ModelSpec(
@@ -34,11 +20,7 @@ class BeingH05(Model):
             "video.wrist_view": adapt.Image(adapt.IMAGE_WRIST, lead_dims=1),
             "language.instruction": adapt.Text(adapt.INSTRUCTION, container="list"),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-        ),
+        output=libero_action(range=(0.0, 1.0), invert=True),
     )
 
     def load(
@@ -52,7 +34,7 @@ class BeingH05(Model):
 
         from huggingface_hub import snapshot_download
 
-        sys.path.insert(0, str(fetch_code() / "Being-H05"))
+        sys.path.insert(0, str(fetch_code("BeingBeyond/Being-H", "292ef8687c4f0c2870ec2435438ce9e0e443a83c") / "Being-H05"))
         from BeingH.inference.beingh_policy import BeingHPolicy
 
         self.policy = BeingHPolicy(
@@ -93,13 +75,6 @@ class BeingH05(Model):
             v[..., columns] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
             return v
 
-        if self.guide is not None:
-            model.action_encoder.forward, model.action_decoder.forward = encoded, guided
-        try:
+        with self.guiding((model.action_encoder, "forward", encoded), (model.action_decoder, "forward", guided)):
             action = policy.get_action(dict(observation))
-        finally:
-            model.action_encoder.forward, model.action_decoder.forward = encode, decode
         return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

@@ -1,9 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, default_device, libero_action
 
-
-class XiaomiRobotics0(Model):
+class XiaomiRobotics0(VLA):
     guide = None
     spec = adapt.ModelSpec(
         input={
@@ -17,11 +16,7 @@ class XiaomiRobotics0(Model):
             ),
             "language": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-        ),
+        output=libero_action(range=(-1.0, 1.0)),
     )
 
     def load(
@@ -41,7 +36,7 @@ class XiaomiRobotics0(Model):
         from transformers import AutoModel, AutoProcessor
 
         path = snapshot_download(checkpoint, revision=revision)
-        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        device = default_device()
         self.model = AutoModel.from_pretrained(
             path, trust_remote_code=True, attn_implementation="eager", dtype=torch.bfloat16
         ).to(device).eval()
@@ -71,14 +66,6 @@ class XiaomiRobotics0(Model):
             v[..., :7] -= (grad[None] * scale).clamp(-clip, clip).to(v.dtype)
             return v
 
-        if self.guide is not None:
-            model.dit_forward = guided
-        try:
-            with torch.no_grad():
-                outputs = self.model(**inputs, state=state, action_mask=mask, seed=int(self.rng.integers(2**31)))
-        finally:
-            model.dit_forward = denoise
+        with self.guiding((model, "dit_forward", guided)), torch.no_grad():
+            outputs = self.model(**inputs, state=state, action_mask=mask, seed=int(self.rng.integers(2**31)))
         return self.processor.decode_action(outputs.actions, robot_type=self.robot_type).float().cpu().numpy()[0, :, :7]
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]
