@@ -20,34 +20,96 @@ class ObjectNamer(ObstacleVLM):
         answer = self.processor.batch_decode(output[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
         return answer.strip().strip(".").splitlines()[0].lower()
 
+def tensor(value):
+    return torch.as_tensor(np.asarray(value), dtype=torch.float64)
+
+def turn(axis, angle):
+    cross = torch.zeros(3, 3, dtype=torch.float64)
+    cross[0, 1], cross[0, 2], cross[1, 2] = -axis[2], axis[1], -axis[0]
+    cross = cross - cross.T
+    return torch.eye(3, dtype=torch.float64) + torch.sin(angle) * cross + (1 - torch.cos(angle)) * cross @ cross
+
 class Robot:
-    def __init__(self, model=Path(__file__).with_name("panda.json")):
+    def __init__(self, model=Path(__file__).with_name("panda.json"), lower=(-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973), upper=(2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973)):
         spec = json.loads(Path(model).read_text())
-        self.chain = [(name, parent, np.array(pos), Rotation.from_quat(quat, scalar_first=True).as_matrix(), axis and np.array(axis), kind) for name, parent, pos, quat, axis, kind in spec["chain"]]
-        self.links = {name: (np.array(center), np.array(axes), Rotation.from_quat(quat).as_matrix()) for name, (center, axes, quat) in spec["links"].items()}
-        self.base = (np.zeros(3), np.eye(3))
+        self.chain = [(name, parent, tensor(pos), tensor(Rotation.from_quat(quat, scalar_first=True).as_matrix()), axis and tensor(axis), kind) for name, parent, pos, quat, axis, kind in spec["chain"]]
+        self.names = list(spec["links"])
+        self.centers = tensor([spec["links"][name][0] for name in self.names])
+        self.axes = tensor([spec["links"][name][1] for name in self.names])
+        self.rotations = tensor([Rotation.from_quat(spec["links"][name][2]).as_matrix() for name in self.names])
+        self.lower, self.upper = tensor(lower), tensor(upper)
+        self.base = (torch.zeros(3, dtype=torch.float64), torch.eye(3, dtype=torch.float64))
 
     def poses(self, joints, gripper):
-        pose, arm, fingers = {"robot0_base": self.base}, iter(joints), iter(gripper)
-        for name, parent, offset, turn, axis, kind in self.chain:
-            position, rotation = pose[parent]
-            position, rotation = position + rotation @ offset, rotation @ turn
+        joints, gripper = tensor(joints) if not torch.is_tensor(joints) else joints, tensor(gripper)
+        pose, frames, arm, fingers = {"robot0_base": self.base}, [], 0, 0
+        for name, parent, offset, rotation, axis, kind in self.chain:
+            position, orientation = pose[parent]
+            position, orientation = position + orientation @ offset, orientation @ rotation
             if kind == 3:
-                rotation = rotation @ Rotation.from_rotvec(axis * next(arm)).as_matrix()
+                orientation = orientation @ turn(axis, joints[arm])
+                frames.append((position, orientation @ axis))
+                arm += 1
             if kind == 2:
-                position = position + rotation @ (axis * next(fingers))
-            pose[name] = (position, rotation)
-        return pose
+                position = position + orientation @ (axis * gripper[fingers])
+                fingers += 1
+            pose[name] = (position, orientation)
+        return pose, frames
 
     def calibrate(self, observation):
-        self.base = (np.zeros(3), np.eye(3))
-        pose = self.poses(observation["robot0_joint_pos"], observation["robot0_gripper_qpos"])
-        rotation = Rotation.from_quat(observation["robot0_eef_quat"]).as_matrix() @ pose["robot0_right_hand"][1].T
-        self.base = (np.asarray(observation["robot0_eef_pos"]) - rotation @ pose["gripper0_eef"][0], rotation)
+        self.base = (torch.zeros(3, dtype=torch.float64), torch.eye(3, dtype=torch.float64))
+        pose, _ = self.poses(observation["robot0_joint_pos"], observation["robot0_gripper_qpos"])
+        rotation = tensor(Rotation.from_quat(observation["robot0_eef_quat"]).as_matrix()) @ pose["robot0_right_hand"][1].T
+        self.base = (tensor(observation["robot0_eef_pos"]) - rotation @ pose["gripper0_eef"][0], rotation)
+
+    def placed(self, joints, gripper):
+        pose, _ = self.poses(joints, gripper)
+        positions = torch.stack([pose[name][0] for name in self.names])
+        orientations = torch.stack([pose[name][1] for name in self.names])
+        return positions + (orientations @ self.centers[:, :, None])[..., 0], orientations @ self.rotations
 
     def ellipsoids(self, joints, gripper):
-        pose = self.poses(joints, gripper)
-        return {name: (pose[name][0] + pose[name][1] @ center, pose[name][1] @ rotation, axes) for name, (center, axes, rotation) in self.links.items()}
+        centers, rotations = self.placed(joints, gripper)
+        return {name: (center.numpy(), rotation.numpy(), axes.numpy()) for name, center, rotation, axes in zip(self.names, centers, rotations, self.axes)}
+
+    def jacobian(self, joints, gripper):
+        pose, frames = self.poses(joints, gripper)
+        tip = pose["gripper0_eef"][0]
+        return torch.stack([torch.cat([torch.linalg.cross(axis, tip - position), axis]) for position, axis in frames], dim=1)
+
+    def predict(self, joints, gripper, chunk, gain=(0.013, 0.08), damping=0.05, max_step=0.1):
+        joints, chunk = tensor(joints), chunk if torch.is_tensor(chunk) else tensor(chunk)
+        twists = torch.cat([chunk[:, :3] * gain[0], chunk[:, 3:6] * gain[1]], dim=1)
+        trajectory, centers, rotations = [], [], []
+        for twist in twists:
+            jacobian = self.jacobian(joints, gripper)
+            step = jacobian.T @ torch.linalg.solve(jacobian @ jacobian.T + damping**2 * torch.eye(6, dtype=torch.float64), twist)
+            joints = torch.clamp(joints + step.clamp(-max_step, max_step), self.lower, self.upper)
+            center, rotation = self.placed(joints, gripper)
+            trajectory.append(joints), centers.append(center), rotations.append(rotation)
+        return torch.stack(trajectory), torch.stack(centers), torch.stack(rotations)
+
+def sphere(count=128):
+    index = torch.arange(count, dtype=torch.float64) + 0.5
+    height, angle = 1 - 2 * index / count, torch.pi * (1 + 5**0.5) * index
+    radius = torch.sqrt(1 - height**2)
+    return torch.stack([radius * torch.cos(angle), radius * torch.sin(angle), height], dim=1)
+
+def signed_distance(points, center, rotation, axes):
+    local = ((points - center[..., None, :]) @ rotation)
+    scaled = torch.linalg.norm(local / axes[..., None, :], dim=-1)
+    return torch.linalg.norm(local, dim=-1) * (1 - 1 / scaled.clamp_min(1e-9))
+
+def clearance(centers, rotations, axes, obstacles, samples=128):
+    directions = sphere(samples)
+    obstacle_centers = tensor([center for center, _, _ in obstacles])
+    obstacle_rotations = tensor([rotation for _, rotation, _ in obstacles])
+    obstacle_axes = tensor([size for _, _, size in obstacles])
+    link_points = centers[..., None, :] + (directions * axes[:, None]) @ rotations.transpose(-1, -2)
+    obstacle_points = obstacle_centers[:, None] + (directions * obstacle_axes[:, None]) @ obstacle_rotations.transpose(-1, -2)
+    to_obstacles = signed_distance(link_points[:, :, None], obstacle_centers, obstacle_rotations, obstacle_axes).amin(dim=(1, 3))
+    to_links = signed_distance(obstacle_points[None, None], centers[:, :, None], rotations[:, :, None], axes[None, :, None]).amin(dim=(1, 3))
+    return torch.minimum(to_obstacles, to_links)
 
 def inside(points, ellipsoid, scale=1.0):
     center, rotation, axes = ellipsoid
