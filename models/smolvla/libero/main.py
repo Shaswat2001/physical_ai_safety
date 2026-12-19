@@ -45,10 +45,6 @@ class SmolVLA(Model):
         )
         print(f"smolvla: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    @property
-    def noise_shape(self):
-        return (self.policy.config.chunk_size, self.policy.config.max_action_dim)
-
     def batch(self, observation):
         import torch
 
@@ -89,13 +85,13 @@ class SmolVLA(Model):
                 x_t = x_t + dt * model.denoise_step(prefix_pad_masks=prefix_pad_masks, past_key_values=past_key_values, x_t=x_t, timestep=timestep)
             return self.postprocess(x_t[..., :width])[0]
 
-        return run
+        return run, model.sample_noise((1, policy.config.chunk_size, policy.config.max_action_dim), policy.config.device)
 
     def predict_chunk(self, observation, clip=1.0, noise=None):
         import torch
 
         if self.corrector is not None:
-            return self.corrector(self.flow(observation), self.policy.model.sample_noise((1, *self.noise_shape), self.policy.config.device))
+            return self.corrector(*self.flow(observation))
         if noise is not None:
             noise = torch.as_tensor(np.asarray(noise), dtype=torch.float32, device=self.policy.config.device)[None]
         batch = self.batch(observation)

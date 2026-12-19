@@ -5,7 +5,7 @@ from rlmesh.numpy import Model
 
 class Gr00tN17(Model):
     native_chunk = 16
-    guide = None
+    guide = corrector = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=256, fit="pad"),
@@ -58,22 +58,64 @@ class Gr00tN17(Model):
     def on_episode_end(self):
         self.policy.reset()
 
-    def predict_chunk(self, observation, clip=1.0):
-        import torch
-
+    def batch(self, observation):
         state = np.asarray(observation["state"], dtype=np.float32)
-        batch = {
+        return {
             "video": {key: np.asarray(observation[key], dtype=np.uint8)[None, None] for key in ("image", "wrist_image")},
             "state": {key: state[None, None, part] for key, part in self.state_slices.items()},
             "language": {self.language_key: [[observation["instruction"]]]},
         }
+
+    def flow(self, observation):
+        from unittest import mock
+
+        import torch
+
+        batch, model, seen = self.batch(observation), self.policy.model, {}
+        head, get = model.action_head, model.get_action
+
+        def capture(inputs, options=None):
+            seen.update(inputs=inputs)
+            return {"action_pred": torch.zeros(1, head.config.action_horizon, head.action_dim)}
+
+        model.get_action = capture
+        try:
+            self.policy.get_action(batch)
+        finally:
+            model.get_action = get
+        with torch.no_grad():
+            backbone_inputs, action_inputs = model.prepare_input(seen["inputs"])
+            backbone_output = model.backbone(backbone_inputs)
+            features = head._encode_features(backbone_output, action_inputs)
+        sample, dtype = type(head).get_action_with_features.__wrapped__, features.backbone_features.dtype
+        zero = np.zeros((1, head.config.action_horizon, head.action_dim), dtype=np.float32)
+        offset = self.post(zero, batch)
+        scale = torch.as_tensor(self.post(zero + 1, batch) - offset, device=model.device)
+        offset = torch.as_tensor(offset, device=model.device)
+
+        def run(noise):
+            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(dtype)):
+                x = sample(head, features.backbone_features, features.state_features, action_inputs.embodiment_id, backbone_output, action_inputs)["action_pred"]
+            return x[0, : offset.shape[0], : offset.shape[1]].float().clamp(-1, 1) * scale + offset
+
+        return run, torch.randn(zero.shape, device=model.device)
+
+    def post(self, actions, batch):
+        action = self.policy.processor.decode_action(actions, self.policy.embodiment_tag, batch["state"])
+        return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
+
+    def predict_chunk(self, observation, clip=1.0):
+        import torch
+
+        if self.corrector is not None:
+            return self.corrector(*self.flow(observation))
+        batch = self.batch(observation)
         head = self.policy.model.action_head
         encode, decode = head.action_encoder.forward, head.action_decoder.forward
         seen = {}
 
         def post(actions):
-            action = self.policy.processor.decode_action(actions, self.policy.embodiment_tag, batch["state"])
-            return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
+            return self.post(actions, batch)
 
         def recorded(actions, timesteps, *args):
             seen["x"], seen["t"] = actions, timesteps[0].item() / head.num_timestep_buckets

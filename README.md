@@ -24,6 +24,7 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
 | `methods/omniguide` | OmniGuide ([2603.10052](https://arxiv.org/abs/2603.10052)): energy guidance inside the policy's denoising loop. Scene point cloud from RGB-D minus the robot and the task objects (sim masks, or CLIPSeg), occupancy grid + signed distance field, repulsive energy on the end-effector trajectory, VLM-pointed (Qwen2.5-VL) attractive target with gripper orientation term, applied through SmolVLA's guided denoising hook. |
+| `methods/nsc` | Noise-Space Safety Corrector ([2612.03665](https://arxiv.org/abs/2612.03665)): ellipsoid barrier on the gripper and wrist path predicted from the chunk, ground-truth SafeLIBERO obstacle ellipsoids, CBF-QP steps on the initial noise through the differentiable denoising flow, Armijo line search, stop action when no safe chunk is found. |
 | `methods/latent_safety` | Latent Safety Filters ([2502.00935](https://arxiv.org/abs/2502.00935)): DINO-WM world model, latent failure classifier, HJ reachability value + safety policy via DDPG, least-restrictive filter. |
 | `tests/` | Root tests (layout, harness, report, model specs). |
 | `docs/` | Methods catalog, metrics spec, SafeLIBERO baseline and hazards write-ups. |
@@ -86,6 +87,13 @@ Every flow/diffusion model has the same hook: a `guide` attribute that gets the 
 
 ```sh
 uv run --no-sync --with scipy --directory models/simvla python ../../methods/omniguide/omniguide.py --model simvla --tasks 0 --level II
+```
+
+**NSC** samples a chunk, and when its predicted gripper or wrist path comes within `--margin` of an obstacle ellipsoid it moves the initial noise along the barrier gradient (at most `--budget` updates) and denoises again; if nothing passes it holds still. The grasped object and links 0 to 6 are not covered, as in the paper. Every LIBERO flow model has the hook: `flow(observation)` returns the denoiser as a differentiable function of the noise, plus the noise (smolvla, simvla, evo1, evo-depth, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, being-h05, abot, rldx). Other models run the same way as OmniGuide:
+
+```sh
+uv run --directory methods/nsc python -m nsc --tasks 0 --level II --episodes 1 --video
+uv run --no-sync --with scipy --directory models/simvla python ../../methods/nsc/nsc.py --model simvla --tasks 0 --level II
 ```
 
 **Latent safety filter** learns the failure set and its backward reachable set in the latent space of a world model, then overrides the policy when the value of the imagined next latent drops below `epsilon`. Training is three steps on episode folders of `agentview_image.npy`, `robot0_eye_in_hand_image.npy`, `state.npy`, `action.npy` (and `failure.npy` for the classifier):

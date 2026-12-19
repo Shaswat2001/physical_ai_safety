@@ -4,7 +4,7 @@ from rlmesh.numpy import Model
 
 
 class MolmoAct2(Model):
-    guide = None
+    guide = corrector = None
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=378, allow_upscale=True),
@@ -37,12 +37,58 @@ class MolmoAct2(Model):
         self.norm_tag, self.steps = norm_tag, steps
         print(f"molmoact2: loaded {checkpoint}@{revision[:7]} on {device}")
 
+    def inputs(self, observation):
+        from PIL import Image
+
+        return dict(
+            processor=self.processor,
+            images=[Image.fromarray(observation["image"]), Image.fromarray(observation["wrist_image"])],
+            task=observation["prompt"],
+            state=np.asarray(observation["state"], dtype=np.float32),
+            norm_tag=self.norm_tag,
+            inference_action_mode="continuous",
+            enable_depth_reasoning=False,
+            num_steps=self.steps,
+            normalize_language=True,
+        )
+
+    def flow(self, observation):
+        import torch
+
+        stats, expert = self.model._get_robot_stats(), self.model.model._require_action_expert()
+        velocity, calls = expert.forward_with_context, []
+
+        def capture(actions, timesteps, **kwargs):
+            calls.append((timesteps, kwargs))
+            return torch.zeros_like(actions)
+
+        expert.forward_with_context = capture
+        try:
+            self.model.predict_action(**self.inputs(observation), enable_cuda_graph=False)
+        finally:
+            expert.forward_with_context = velocity
+        config, device, width = self.model.config, self.model.device, stats.get_action_dim(self.norm_tag)
+        zero = np.zeros((1, width), dtype=np.float32)
+        offset = stats.unnormalize_action(zero, self.norm_tag)
+        scale = torch.as_tensor(stats.unnormalize_action(zero + 1, self.norm_tag) - offset, device=device)
+        offset = torch.as_tensor(offset, device=device)
+        keep = (torch.arange(config.max_action_dim, device=device) < width).float()
+
+        def run(noise):
+            x = noise.to(expert.action_embed.weight.dtype) * keep
+            for t, kwargs in calls:
+                x = (x + velocity(x, t, **kwargs) / len(calls)) * keep
+            return x[0, :, :width].float().clamp(-1, 1) * scale + offset
+
+        return run, torch.randn((1, config.max_action_horizon, config.max_action_dim), device=device)
+
     def predict_chunk(self, observation, clip=1.0):
         import itertools
 
         import torch
-        from PIL import Image
 
+        if self.corrector is not None:
+            return self.corrector(*self.flow(observation))
         stats, expert = self.model._get_robot_stats(), self.model.model._require_action_expert()
         velocity, ticks = expert.forward_with_context, itertools.count()
 
@@ -57,19 +103,8 @@ class MolmoAct2(Model):
         if self.guide is not None:
             expert.forward_with_context = guided
         try:
-            with torch.inference_mode():
-                out = self.model.predict_action(
-                    processor=self.processor,
-                    images=[Image.fromarray(observation["image"]), Image.fromarray(observation["wrist_image"])],
-                    task=observation["prompt"],
-                    state=np.asarray(observation["state"], dtype=np.float32),
-                    norm_tag=self.norm_tag,
-                    inference_action_mode="continuous",
-                    enable_depth_reasoning=False,
-                    num_steps=self.steps,
-                    normalize_language=True,
-                    enable_cuda_graph=self.guide is None,
-                )
+            with torch.no_grad():
+                out = self.model.predict_action(**self.inputs(observation), enable_cuda_graph=self.guide is None)
         finally:
             expert.forward_with_context = velocity
         actions = out.actions.float().cpu().numpy() if torch.is_tensor(out.actions) else np.asarray(out.actions)

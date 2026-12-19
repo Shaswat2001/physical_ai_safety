@@ -4,7 +4,7 @@ from rlmesh.numpy import Model
 
 class OpenPI(Model):
     native_chunk = 10
-    guide = None
+    guide = corrector = None
     spec = adapt.ModelSpec(
         input={
             "observation/image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="bilinear_aa"),
@@ -31,7 +31,55 @@ class OpenPI(Model):
         self.samplers = {}
         print(f"openpi: loaded {checkpoint}")
 
+    def flow(self, observation, steps=10):
+        import jax
+        import jax.numpy as jnp
+        import numpy as np
+        import torch
+        from openpi.models import model as _model
+        from openpi.shared import nnx_utils
+
+        policy, loop, rng = self.policy, jax.lax.while_loop, jax.random.key(0)
+        inputs = jax.tree.map(lambda x: jnp.asarray(x)[None], policy._input_transform(jax.tree.map(lambda x: x, observation)))
+        inputs = _model.Observation.from_dict(inputs)
+        state = np.asarray(observation["observation/state"])
+        zero = np.zeros((policy._model.action_horizon, policy._model.action_dim), dtype=np.float32)
+        offset = policy._output_transform({"state": state, "actions": zero})["actions"]
+        scale = torch.as_tensor(policy._output_transform({"state": state, "actions": zero + 1})["actions"] - offset)
+        offset = torch.as_tensor(offset)
+        if "flow" not in self.samplers:
+            self.samplers["flow"] = nnx_utils.module_jit(policy._model.sample_actions)
+
+        def unrolled(cond, body, carry):
+            for _ in range(steps):
+                carry = body(carry)
+            return carry
+
+        def chunk(noise):
+            jax.lax.while_loop = unrolled
+            try:
+                return self.samplers["flow"](rng, inputs, noise=noise, num_steps=steps)[0]
+            finally:
+                jax.lax.while_loop = loop
+
+        class Flow(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, noise):
+                out, ctx.pullback = jax.vjp(chunk, jnp.asarray(noise.detach().cpu().numpy()))
+                return torch.as_tensor(np.asarray(out))
+
+            @staticmethod
+            def backward(ctx, grad):
+                return torch.as_tensor(np.asarray(ctx.pullback(jnp.asarray(grad.cpu().numpy()))[0]))
+
+        def run(noise):
+            return Flow.apply(noise)[:, : scale.shape[-1]] * scale + offset
+
+        return run, torch.randn((1, *zero.shape))
+
     def predict_chunk(self, observation, clip=1.0):
+        if self.corrector is not None:
+            return self.corrector(*self.flow(observation))
         if self.guide is None:
             return self.policy.infer(observation)["actions"]
         import jax

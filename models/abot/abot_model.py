@@ -3,7 +3,7 @@ from rlmesh.numpy import Model
 
 
 class ABot(Model):
-    guide = None
+    guide = corrector = None
 
     def load(self, checkpoint, revision, weights, vlm="StarVLA/Qwen3-VL-4B-Instruct-Action", vlm_revision="ada21835b2a13ec0456d02f0b630e7ab91a43ef3", vggt=None, vggt_revision=None):
         import os
