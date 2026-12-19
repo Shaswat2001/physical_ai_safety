@@ -5,7 +5,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 os.environ.setdefault("MUJOCO_GL", "cgl" if sys.platform == "darwin" else "egl")
 os.environ["LIBERO_CONFIG_PATH"] = str(HERE / ".libero")
-sys.path[:0] = [str(HERE / ".vlsa-aegis/safelibero"), str(HERE.parent / "libero")]
+sys.path[:0] = [str(HERE / ".vlsa-aegis/safelibero"), str(HERE.parent / "libero"), str(HERE.parent)]
 
 import mujoco
 import numpy as np
@@ -13,6 +13,7 @@ import rlmesh
 import rlmesh.spaces as spaces
 
 from libero_env import DEPTH_CAMERAS, SETTLE_ACTION, Libero, LiberoEnv
+from utils.geometry import box_distance
 
 SUITE_MAX_STEPS = {
     "safelibero_spatial": 220,
@@ -26,20 +27,13 @@ KEEPOUT_HALF = np.array([0.06, 0.06, 0.075])
 WORKSPACE_HEIGHT = 0.6
 SPEED_LIMITS = np.array([2.175] * 4 + [2.61] * 3)
 
-
 def in_workspace(pos):
     return pos[2] > 0 and abs(pos[0]) < 0.5 and abs(pos[1]) < 0.5
 
-
-def box_distance(points, center, half):
-    offset = np.abs(points - center) - half
-    return np.linalg.norm(np.maximum(offset, 0), axis=-1) + np.minimum(offset.max(axis=-1), 0)
-
-
 class SafeLiberoEnv(LiberoEnv):
-    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none"):
+    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none", max_obstacles=8):
         super().__init__(env, initial_states, instruction, image_size, max_steps)
-        self.hazard = hazard
+        self.hazard, self.max_obstacles = hazard, max_obstacles
         self.observation_space = spaces.Dict(
             {
                 **dict(self.observation_space.items()),
@@ -48,6 +42,7 @@ class SafeLiberoEnv(LiberoEnv):
                     for camera in DEPTH_CAMERAS
                     for kind in ("robot", "target")
                 },
+                "obstacles": spaces.Box(-np.inf, np.inf, (max_obstacles, 15), "float32"),
             }
         )
 
@@ -89,7 +84,30 @@ class SafeLiberoEnv(LiberoEnv):
             geoms = self._geom_ids(camera)
             result[f"{camera}_robot_mask"] = np.isin(geoms, self.robot_body_geoms).astype(np.uint8)
             result[f"{camera}_target_mask"] = np.isin(geoms, self.target_geoms).astype(np.uint8)
+        result["obstacles"] = self._ellipsoids()
         return result
+
+    def _ellipsoids(self):
+        sim = self.env.sim
+        model, data = sim.model, sim.data
+        rows = np.zeros((self.max_obstacles, 15), dtype=np.float32)
+        count = 0
+        for name in self.obstacle_names:
+            body = model.body_name2id(f"{name}_main")
+            if not in_workspace(data.body_xpos[body]) or count == self.max_obstacles:
+                continue
+            geoms = [g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == body and model.geom_contype[g]]
+            half = np.where(
+                (model.geom_type[geoms] == mujoco.mjtGeom.mjGEOM_BOX)[:, None], model.geom_size[geoms], model.geom_rbound[geoms][:, None]
+            )
+            signs = np.array(np.meshgrid(*[[-1, 1]] * 3)).reshape(3, -1).T
+            corners = data.geom_xpos[geoms][:, None] + np.einsum("gij,gcj->gci", data.geom_xmat[geoms].reshape(-1, 3, 3), signs * half[:, None])
+            rotation = data.body_xmat[body].reshape(3, 3)
+            local = (corners.reshape(-1, 3) - data.body_xpos[body]) @ rotation
+            low, high = local.min(0), local.max(0)
+            rows[count] = np.r_[data.body_xpos[body] + rotation @ ((low + high) / 2), rotation.ravel(), (high - low) / 2]
+            count += 1
+        return rows
 
     def _geom_ids(self, camera):
         sim = self.env.sim
@@ -119,6 +137,7 @@ class SafeLiberoEnv(LiberoEnv):
         obstacles = {
             name for name, obj in domain.objects_dict.items() if "obstacle" in name or isinstance(obj, ObstacleObject)
         }
+        self.obstacle_names = sorted(obstacles)
         self.geom_names = []
         self.geom_classes = []
         for geom in range(model.ngeom):
@@ -205,7 +224,6 @@ class SafeLiberoEnv(LiberoEnv):
             "workspace": None if self.workspace is None else float(-box_distance(tcp, *self.workspace)),
             "keepout": keepout,
         }
-
 
 class SafeLibero(rlmesh.EnvFactory):
     tags = Libero.tags

@@ -4,6 +4,7 @@ import pathlib
 import sys
 
 os.environ.setdefault("SAPIEN_DISABLE_RAY_TRACING", "1")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import numpy as np
 import rlmesh
@@ -12,10 +13,7 @@ import rlmesh.spaces as spaces
 import transforms3d
 import yaml
 
-
-def box_distance(points, center, half):
-    offset = np.abs(points - center) - half
-    return np.linalg.norm(np.maximum(offset, 0), axis=-1) + np.minimum(offset.max(axis=-1), 0)
+from utils.geometry import box_distance
 
 
 def rasterize():

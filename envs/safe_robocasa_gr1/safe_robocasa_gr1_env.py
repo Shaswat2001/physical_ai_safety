@@ -2,6 +2,7 @@ import os
 import sys
 
 os.environ.setdefault("MUJOCO_GL", "cgl" if sys.platform == "darwin" else "egl")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import cv2
 import mujoco
@@ -10,10 +11,7 @@ import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.spaces as spaces
 
-
-def box_distance(points, center, half):
-    offset = np.abs(points - center) - half
-    return np.linalg.norm(np.maximum(offset, 0), axis=-1) + np.minimum(offset.max(axis=-1), 0)
+from utils.geometry import box_distance
 
 
 def process_image(image, size):
