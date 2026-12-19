@@ -62,7 +62,7 @@ class VLA(Model):
 
     @contextmanager
     def guiding(self, *patches):
-        if getattr(self, "guide", None) is None:
+        if getattr(self, "guide", None) is None and getattr(self, "project", None) is None:
             patches = ()
         saved = []
         try:

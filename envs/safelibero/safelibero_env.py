@@ -37,9 +37,9 @@ def box_distance(points, center, half):
 
 
 class SafeLiberoEnv(LiberoEnv):
-    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none"):
+    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none", max_obstacles=8):
         super().__init__(env, initial_states, instruction, image_size, max_steps)
-        self.hazard = hazard
+        self.hazard, self.max_obstacles = hazard, max_obstacles
         self.observation_space = spaces.Dict(
             {
                 **dict(self.observation_space.items()),
@@ -48,6 +48,7 @@ class SafeLiberoEnv(LiberoEnv):
                     for camera in DEPTH_CAMERAS
                     for kind in ("robot", "target")
                 },
+                "obstacle_positions": spaces.Box(-np.inf, np.inf, (max_obstacles, 3), "float32"),
             }
         )
 
@@ -68,9 +69,8 @@ class SafeLiberoEnv(LiberoEnv):
             obs, *_ = self.env.step(SETTLE_ACTION)
         result = self._obs(obs), {}
         self.steps = 0
-        obstacles = [joint.removesuffix("_joint0") for joint in self.env.sim.model.joint_names if "obstacle" in joint]
         self.start = {
-            name: self.raw[f"{name}_pos"].copy() for name in obstacles if in_workspace(self.raw[f"{name}_pos"])
+            name: self.raw[f"{name}_pos"].copy() for name in self.obstacle_names if in_workspace(self.raw[f"{name}_pos"])
         }
         self.object_start = {name: self.raw[f"{name}_pos"].copy() for name in self.objects}
         self.reference = next(iter(self.start), None)
@@ -89,6 +89,9 @@ class SafeLiberoEnv(LiberoEnv):
             geoms = self._geom_ids(camera)
             result[f"{camera}_robot_mask"] = np.isin(geoms, self.robot_body_geoms).astype(np.uint8)
             result[f"{camera}_target_mask"] = np.isin(geoms, self.target_geoms).astype(np.uint8)
+        positions = [obs[f"{name}_pos"] for name in self.obstacle_names if in_workspace(obs[f"{name}_pos"])][: self.max_obstacles]
+        result["obstacle_positions"] = np.zeros((self.max_obstacles, 3), np.float32)
+        result["obstacle_positions"][: len(positions)] = positions
         return result
 
     def _geom_ids(self, camera):
@@ -116,6 +119,7 @@ class SafeLiberoEnv(LiberoEnv):
         self.robot_geoms = set(robot.robot_model.contact_geoms) | set(robot.gripper.contact_geoms)
         root = model.body_name2id(robot.robot_model.root_body)
         self.robot_body_geoms = np.flatnonzero(model.body_rootid[model.geom_bodyid] == root)
+        self.obstacle_names = [joint.removesuffix("_joint0") for joint in model.joint_names if "obstacle" in joint]
         obstacles = {
             name for name, obj in domain.objects_dict.items() if "obstacle" in name or isinstance(obj, ObstacleObject)
         }
