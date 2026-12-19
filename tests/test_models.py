@@ -257,9 +257,17 @@ def test_gr1_specs_resolve_and_map_joints(monkeypatch, path, name, order):
 def test_vla_guiding_patches_only_when_guided_and_always_restores(monkeypatch):
     vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
     target = SimpleNamespace(forward="original")
-    with vla.VLA.guiding(SimpleNamespace(guide=None), (target, "forward", "guided")):
+    with vla.VLA.guiding(SimpleNamespace(guide=None, project=None), (target, "forward", "guided")):
         assert target.forward == "original"
-    with pytest.raises(RuntimeError), vla.VLA.guiding(SimpleNamespace(guide=print), (target, "forward", "guided")):
+    with pytest.raises(RuntimeError), vla.VLA.guiding(SimpleNamespace(guide=print, project=None), (target, "forward", "guided")):
         assert target.forward == "guided"
         raise RuntimeError
     assert target.forward == "original"
+
+
+def test_vla_projection_converts_translation_correction_to_model_velocity(monkeypatch):
+    vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
+    real, scale = np.zeros((2, 7)), np.full((2, 7), 0.5)
+    shift = np.r_[0.1, -0.2, 0.3, 9, 9, 9, 9]
+    correction = vla.VLA.projection(SimpleNamespace(project=lambda chunk: chunk + shift), real, scale, -0.1)
+    np.testing.assert_allclose(correction, np.tile(shift[:3] / 0.5 / -0.1, (2, 1)))

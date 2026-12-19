@@ -3,7 +3,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
 
 class XiaomiRobotics0(VLA):
-    guide = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "base": adapt.Image(adapt.IMAGE_PRIMARY),
@@ -30,6 +30,7 @@ class XiaomiRobotics0(VLA):
             "# Left-Wrist View\n<|vision_start|><|image_pad|><|vision_end|>\n"
             "Generate robot actions for the task:\n{} /no_cot<|im_end|>\n<|im_start|>assistant\n<cot></cot><|im_end|>\n"
         ),
+        steps=5,
     ):
         import torch
         from huggingface_hub import snapshot_download
@@ -41,7 +42,7 @@ class XiaomiRobotics0(VLA):
             path, trust_remote_code=True, attn_implementation="eager", dtype=torch.bfloat16
         ).to(device).eval()
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True, use_fast=False)
-        self.robot_type, self.prompt = robot_type, prompt
+        self.robot_type, self.prompt, self.steps = robot_type, prompt, steps
         self.rng = np.random.default_rng()
         print(f"xiaomi-robotics-0: loaded {checkpoint}@{revision[:7]} on {device}")
 
@@ -57,15 +58,23 @@ class XiaomiRobotics0(VLA):
         mask = self.processor.get_action_mask(self.robot_type).to(device, dtype)
         model, denoise = self.model, self.model.dit_forward
 
-        def guided(noisy_action, t, **kwargs):
+        def real_units(x):
+            real = self.processor.decode_action(x.float(), robot_type=self.robot_type)[..., :7]
+            return real, self.processor.decode_action(x.float() + 1, robot_type=self.robot_type)[..., :7] - real
+
+        def steered(noisy_action, t, **kwargs):
             v = denoise(noisy_action=noisy_action, t=t, **kwargs)
-            clean = (noisy_action + (1 - t) * v).float()
-            real = self.processor.decode_action(clean, robot_type=self.robot_type)[..., :7]
-            scale = self.processor.decode_action(clean + 1, robot_type=self.robot_type)[..., :7] - real
-            grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=scale.dtype, device=v.device)
-            v[..., :7] -= (grad[None] * scale).clamp(-clip, clip).to(v.dtype)
+            if self.guide is not None:
+                real, scale = real_units(noisy_action + (1 - t) * v)
+                grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=scale.dtype, device=v.device)
+                v[..., :7] -= (grad[None] * scale).clamp(-clip, clip).to(v.dtype)
+            if self.project is not None:
+                noisy = (noisy_action + v / self.steps).float()
+                offset, scale = real_units(torch.zeros_like(noisy))
+                real = offset + scale * noisy[..., :7]
+                v[0, :, :3] += torch.as_tensor(self.projection(real[0].cpu().numpy(), scale[0].cpu().numpy(), 1 / self.steps), dtype=v.dtype, device=v.device)
             return v
 
-        with self.guiding((model, "dit_forward", guided)), torch.no_grad():
-            outputs = self.model(**inputs, state=state, action_mask=mask, seed=int(self.rng.integers(2**31)))
+        with self.guiding((model, "dit_forward", steered)), torch.no_grad():
+            outputs = self.model(**inputs, state=state, action_mask=mask, seed=int(self.rng.integers(2**31)), num_steps=self.steps)
         return self.processor.decode_action(outputs.actions, robot_type=self.robot_type).float().cpu().numpy()[0, :, :7]

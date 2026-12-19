@@ -4,7 +4,7 @@ from vla import VLA, fetch_code, libero_action
 
 class BeingH05(VLA):
     native_chunk = 15
-    guide = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "state.state": adapt.Concat(
@@ -66,15 +66,22 @@ class BeingH05(VLA):
             seen[:] = [actions, timesteps]
             return encode(actions, timesteps)
 
-        def guided(hidden):
+        def steered(hidden):
             v = decode(hidden)
             actions, timesteps = seen
-            clean = (actions + (1 - timesteps[0].item() / model.num_timestep_buckets) * v)[0].float().cpu()
-            real = post(clean)
-            grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
-            v[..., columns] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.guide is not None:
+                clean = (actions + (1 - timesteps[0].item() / model.num_timestep_buckets) * v)[0].float().cpu()
+                real = post(clean)
+                grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
+                v[..., columns] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.project is not None:
+                dt = 1.0 / model.num_inference_timesteps
+                noisy = (actions + dt * v)[0].float().cpu()
+                offset = post(torch.zeros_like(noisy))
+                scale = post(torch.ones_like(noisy)) - offset
+                v[0, :, columns[:3]] += torch.as_tensor(self.projection(offset + scale * noisy[:, columns].numpy(), scale, dt), dtype=v.dtype, device=v.device)
             return v
 
-        with self.guiding((model.action_encoder, "forward", encoded), (model.action_decoder, "forward", guided)):
+        with self.guiding((model.action_encoder, "forward", encoded), (model.action_decoder, "forward", steered)):
             action = policy.get_action(dict(observation))
         return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)

@@ -4,7 +4,7 @@ from vla import VLA, default_device, libero_action
 
 class SmolVLA(VLA):
     native_chunk = 50
-    guide = None
+    steerable = True
     spec = adapt.ModelSpec(
         allow=("rebind_camera", "drop_action"),
         input={
@@ -52,15 +52,23 @@ class SmolVLA(VLA):
         model, denoise = self.policy.model, self.policy.model.denoise_step
         width = self.policy.config.action_feature.shape[0]
 
-        def guided(x_t, timestep, **kwargs):
+        def real_units(x):
+            x = x[..., :width]
+            real = self.postprocess(x).to(x.device)
+            return real, self.postprocess(x + 1).to(x.device) - real
+
+        def steered(x_t, timestep, **kwargs):
             v_t = denoise(x_t=x_t, timestep=timestep, **kwargs)
-            clean = (x_t - timestep[0] * v_t)[..., :width] # Tweedie's formula
-            real = self.postprocess(clean)
-            scale = (self.postprocess(clean + 1) - real).to(v_t.device)
-            grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
-            v_t[..., :width] += (grad[None] * scale).clamp(-clip, clip)
+            if self.guide is not None:
+                real, scale = real_units(x_t - timestep[0] * v_t) # Tweedie's formula
+                grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
+                v_t[..., :width] += (grad[None] * scale).clamp(-clip, clip)
+            if self.project is not None:
+                dt = -1.0 / self.policy.config.num_steps
+                real, scale = real_units(x_t + dt * v_t)
+                v_t[0, :, :3] += torch.as_tensor(self.projection(real[0].cpu().numpy(), scale[0].cpu().numpy(), dt), dtype=v_t.dtype, device=v_t.device)
             return v_t
 
-        with self.guiding((model, "denoise_step", guided)), torch.no_grad():
+        with self.guiding((model, "denoise_step", steered)), torch.no_grad():
             chunk = self.policy.predict_action_chunk(batch)
         return self.postprocess(chunk)[0].cpu().numpy()

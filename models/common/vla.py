@@ -57,12 +57,19 @@ def unnormalize(actions, stats):
     return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
 
 class VLA(Model):
+    guide = project = None
+    steerable = False
+
     def predict(self, observation):
         return self.predict_chunk(observation)[0]
 
+    def projection(self, real, scale, dt):
+        real, scale = np.asarray(real, dtype=np.float64), np.asarray(scale, dtype=np.float64)
+        return (self.project(real) - real)[:, :3] / scale[:, :3] / dt
+
     @contextmanager
     def guiding(self, *patches):
-        if getattr(self, "guide", None) is None:
+        if self.guide is None and self.project is None:
             patches = ()
         saved = []
         try:

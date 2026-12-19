@@ -4,7 +4,7 @@ from vla import VLA, gr1_spec, gr1_state, unnormalize
 
 class DiT4DiT(VLA):
     native_chunk = 16
-    guide = None
+    steerable = True
     spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"))
 
     def load(

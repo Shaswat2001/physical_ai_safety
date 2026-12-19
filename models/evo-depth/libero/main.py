@@ -4,7 +4,7 @@ from vla import VLA, default_device, fetch_code, libero_action
 
 class EvoDepth(VLA):
     native_chunk = 50
-    guide = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=448, allow_upscale=True, channel_order="bgr"),
@@ -93,7 +93,7 @@ class EvoDepth(VLA):
         low, high = self.state_min[: len(state)], self.state_max[: len(state)]
         state = self.padded(np.clip(2 * (state - low) / (high - low + 1e-8) - 1, -1, 1))
         head = self.model.action_head
-        encode, project = head.action_encoder.forward, head.mlp_head.forward
+        encode, head_forward = head.action_encoder.forward, head.mlp_head.forward
         steps = head.config.num_inference_timesteps
         seen = []
 
@@ -104,16 +104,21 @@ class EvoDepth(VLA):
             seen.append(action_seq)
             return encode(action_seq, category_id)
 
-        def guided(x, category_id):
-            v = project(x, category_id)
+        def steered(x, category_id):
+            v = head_forward(x, category_id)
             x_t = seen[-1]
-            clean = (x_t + (1 - (len(seen) - 1) / steps) * v.view(x_t.shape)).reshape(-1, self.width).float().cpu().numpy()
-            real = post(clean)
-            grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
-            v.view(x_t.shape)[0, :, :7] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.guide is not None:
+                clean = (x_t + (1 - (len(seen) - 1) / steps) * v.view(x_t.shape)).reshape(-1, self.width).float().cpu().numpy()
+                real = post(clean)
+                grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
+                v.view(x_t.shape)[0, :, :7] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.project is not None:
+                noisy = (x_t + v.view(x_t.shape) / steps).reshape(-1, self.width).float().cpu().numpy()
+                real = post(noisy)
+                v.view(x_t.shape)[0, :, :3] += torch.as_tensor(self.projection(real, post(noisy + 1) - real, 1 / steps), dtype=v.dtype, device=v.device)
             return v
 
-        with self.guiding((head.action_encoder, "forward", encoded), (head.mlp_head, "forward", guided)), torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
+        with self.guiding((head.action_encoder, "forward", encoded), (head.mlp_head, "forward", steered)), torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
             action = self.model.run_inference(
                 images=images,
                 image_mask=self.image_mask,
