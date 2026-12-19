@@ -79,13 +79,13 @@ uv run --directory methods/aegis python -m aegis --bddl ../../envs/safelibero/.v
 **OmniGuide** builds the obstacle SDF at reset and, at every denoising step, pushes the policy's predicted end-effector path out of the 15 cm band around obstacles. It runs the model in-process (the guide lives inside the denoising loop) against a SafeLIBERO server it starts itself; `--weight 0` is the unguided baseline, `--clipseg` swaps the sim object masks for CLIPSeg, `--semantic 50` adds the attractor toward the target a VLM points at in the first frame (off within 10 cm of it).
 
 ```sh
-uv run --directory methods/omniguide python -m omniguide --tasks 0 --level II --episodes 1 --video
+uv run --directory methods/omniguide python -m omniguide --tasks 0 --levels II --episodes 1 --video
 ```
 
 Every flow/diffusion model has the same hook: a `guide` attribute that gets the clean-action estimate in env units at each denoising step and returns dL/dchunk (smolvla, openpi, molmoact2, xiaomi-robotics-0, gr00t-n1.7, rldx, abot, evo1, evo-depth, simvla, being-h05, and the GR-1 starvla-gr1, physbrain-gr1, abot-gr1, rldx-gr1, dit4dit, lda). openvla, openvla-oft and the LIBERO starvla checkpoint decode in one pass and have none. To guide another LIBERO model, run the method in that model's venv; `--with scipy` adds the method's one extra dependency:
 
 ```sh
-uv run --no-sync --with scipy --directory models/simvla python ../../methods/omniguide/omniguide.py --model simvla --tasks 0 --level II
+uv run --no-sync --with scipy --directory models/simvla python ../../methods/omniguide/omniguide.py --model simvla --tasks 0 --levels II
 ```
 
 **Latent safety filter** learns the failure set and its backward reachable set in the latent space of a world model, then overrides the policy when the value of the imagined next latent drops below `epsilon`. Training is three steps on episode folders of `agentview_image.npy`, `robot0_eye_in_hand_image.npy`, `state.npy`, `action.npy` (and `failure.npy` for the classifier):

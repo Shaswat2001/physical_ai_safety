@@ -121,6 +121,7 @@ class Libero(rlmesh.EnvFactory):
         observation={
             "agentview_image": adapt.ImageTag(adapt.IMAGE_PRIMARY, upside_down=True),
             "robot0_eye_in_hand_image": adapt.ImageTag(adapt.IMAGE_WRIST, upside_down=True),
+            "backview_image": adapt.ImageTag(adapt.IMAGE_SECONDARY, upside_down=True),
             "robot0_eef_pos": adapt.StateTag(adapt.EEF_POS),
             "robot0_eef_quat": adapt.StateTag(adapt.EEF_ROT, encoding="quat_xyzw"),
             "robot0_gripper_qpos": adapt.StateTag(adapt.GRIPPER_POS),

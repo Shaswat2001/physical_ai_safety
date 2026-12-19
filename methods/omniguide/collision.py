@@ -8,6 +8,7 @@ class CollisionGuide:
     def __call__(self, chunk):
         positions = self.position + np.cumsum(chunk[:, :3] * self.gain, 0)
         sdf = np.maximum(self.field(positions), self.floor)
+        self.positions, self.sdf = positions, sdf
         band = sdf <= self.distance
         force = -self.field.gradient(positions) / sdf[:, None] * band[:, None]
         grad = np.zeros_like(chunk)

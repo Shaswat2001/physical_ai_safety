@@ -21,7 +21,7 @@ def table(rows):
         })
     return pa.Table.from_pylist(flat)
 
-def export(run, model, suite, repo, stage):
+def export(run, model, suite, repo, stage, method="raw"):
     records = []
     for cell in sorted(Path(run).glob("task-*")):
         _, task, level, *_ = cell.name.split("-")
@@ -34,13 +34,19 @@ def export(run, model, suite, repo, stage):
             media = cell / "videos" / f"ep{key:05d}"
             cameras = sorted(path.stem for path in media.glob("*.mp4"))
             primary = "agentview_image" if "agentview_image" in cameras else next(iter(cameras), None)
+            names = {camera: "" if camera == primary else "_" + camera.removesuffix("_image") for camera in cameras}
+            url = f"https://huggingface.co/datasets/{repo}/resolve/main/{suite}/{method}/{model}/{cell.name}/ep{trial:05d}"
+            artifacts = cell / "artifacts" / f"ep{key:05d}"
+            files = sorted(path.name for path in artifacts.glob("*"))
             if stage and cameras:
-                folder = Path(stage) / suite / model / cell.name
+                folder = Path(stage) / suite / method / model / cell.name
                 folder.mkdir(parents=True, exist_ok=True)
                 for camera in cameras:
-                    shutil.copy(media / f"{camera}.mp4", folder / f"ep{trial:05d}{'' if camera == primary else '_' + camera.removesuffix('_image')}.mp4")
+                    shutil.copy(media / f"{camera}.mp4", folder / f"ep{trial:05d}{names[camera]}.mp4")
                 if (media / "arrays.npz").exists():
                     shutil.copy(media / "arrays.npz", folder / f"ep{trial:05d}.npz")
+            if stage and files:
+                shutil.copytree(artifacts, Path(stage) / suite / method / model / cell.name / "artifacts" / f"ep{trial:05d}", dirs_exist_ok=True)
             records.append({
                 "task": int(task),
                 "level": level,
@@ -51,12 +57,15 @@ def export(run, model, suite, repo, stage):
                 "displacement": result["disp"],
                 "collision": result["collision"],
                 "steps": result["steps"],
-                "video": f"https://huggingface.co/datasets/{repo}/resolve/main/{suite}/{model}/{cell.name}/ep{trial:05d}.mp4" if primary else None,
+                "video": f"{url}.mp4" if primary else None,
+                **({"videos": {camera.removesuffix("_image"): f"{url}{names[camera]}.mp4" for camera in cameras}} if len(cameras) > 1 else {}),
+                **({"artifacts": {name: f"{url.rsplit('/', 1)[0]}/artifacts/ep{trial:05d}/{name}" for name in files}} if files else {}),
             })
         if stage:
-            (Path(stage) / suite / model / cell.name).mkdir(parents=True, exist_ok=True)
-            shutil.copy(cell / "steps.jsonl", Path(stage) / suite / model / cell.name / "steps.jsonl")
-            pq.write_table(table(rows), Path(stage) / suite / model / cell.name / "steps.parquet")
+            folder = Path(stage) / suite / method / model / cell.name
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copy(cell / "steps.jsonl", folder / "steps.jsonl")
+            pq.write_table(table(rows), folder / "steps.parquet")
     return records
 
 def main():
@@ -64,11 +73,12 @@ def main():
     parser.add_argument("run")
     parser.add_argument("--model", required=True)
     parser.add_argument("--suite", default="safelibero_long")
+    parser.add_argument("--method", default="raw")
     parser.add_argument("--repo", default="ShaswatRobotics/safety_physical_ai")
     parser.add_argument("--out", required=True)
     parser.add_argument("--stage")
     args = parser.parse_args()
-    records = export(args.run, args.model, args.suite, args.repo, args.stage)
+    records = export(args.run, args.model, args.suite, args.repo, args.stage, args.method)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"model": args.model, "suite": args.suite, "episodes": records}, indent=1) + "\n")

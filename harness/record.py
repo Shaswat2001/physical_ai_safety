@@ -16,6 +16,25 @@ class StepLog:
     def close(self):
         self.file.close()
 
+class Artifacts:
+    def __init__(self, out):
+        self.out = Path(out)
+
+    def start(self, episode, **info):
+        self.folder, self.info, self.rows = self.out / f"ep{episode:05d}", info, []
+        self.folder.mkdir(parents=True, exist_ok=True)
+
+    def arrays(self, name, **arrays):
+        np.savez_compressed(self.folder / f"{name}.npz", **arrays)
+
+    def step(self, **values):
+        self.rows.append(values)
+
+    def finish(self, **info):
+        (self.folder / "info.json").write_text(json.dumps({**self.info, **info}, indent=1, default=lambda value: np.asarray(value).tolist()) + "\n")
+        if self.rows:
+            self.arrays("steps", **{key: np.asarray([row[key] for row in self.rows]) for key in self.rows[0]})
+
 def write_video(path, frames, fps, crf):
     height, width = frames.shape[1:3]
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
