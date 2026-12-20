@@ -71,7 +71,7 @@ class Evo1(VLA):
     def padded(self, values):
         return np.pad(np.asarray(values, dtype=np.float32), (0, self.width - len(values)))
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
         from PIL import Image
 

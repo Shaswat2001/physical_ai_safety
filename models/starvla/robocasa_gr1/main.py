@@ -31,7 +31,7 @@ class StarVLAGR1(StarVLA):
         super().load(checkpoint, revision, weights, vlm, vlm_revision)
         self.parts = parts
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         state = gr1_state(observation, self.parts)

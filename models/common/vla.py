@@ -57,7 +57,7 @@ def unnormalize(actions, stats):
     return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
 
 class VLA(Model):
-    guide = project = None
+    guide = project = correct = None
     steerable = False
 
     def predict(self, observation):
@@ -69,7 +69,7 @@ class VLA(Model):
 
     @contextmanager
     def guiding(self, *patches):
-        if self.guide is None and self.project is None:
+        if self.guide is None and self.project is None and self.correct is None:
             patches = ()
         saved = []
         try:

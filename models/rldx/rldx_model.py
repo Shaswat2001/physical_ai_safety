@@ -29,7 +29,7 @@ class RLDX(VLA):
         action = self.policy.policy.processor.decode_action(actions, self.policy.policy.embodiment_tag)
         return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         head = self.policy.policy.model.action_model

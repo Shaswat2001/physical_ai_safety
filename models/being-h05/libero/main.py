@@ -50,7 +50,7 @@ class BeingH05(VLA):
         self.action_keys = action_keys
         print(f"being-h05: loaded {checkpoint}@{revision[:7]} on {self.policy.device}")
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         policy, model = self.policy, self.policy.model
