@@ -29,3 +29,14 @@ def test_clearance_is_gap_between_surfaces():
     eye = np.eye(3)
     gap = clearance(torch.zeros(1, 1, 3, dtype=torch.float64), torch.eye(3, dtype=torch.float64)[None, None], torch.full((1, 3), 0.1, dtype=torch.float64), [(np.array([0.3, 0, 0]), eye, np.full(3, 0.05))], samples=512)
     np.testing.assert_allclose(gap.numpy(), [[0.15]], atol=0.005)
+
+def test_carried_object_moves_rigidly_with_the_gripper():
+    robot, home, gripper = Robot(), np.array([0, -0.785, 0, -2.356, 0, 1.571, 0.785]), np.array([0.02, -0.02])
+    tip = robot.poses(home, gripper)[0]["gripper0_eef"][0].numpy()
+    robot.attach(home, gripper, (tip, np.eye(3), np.array([0.03, 0.03, 0.05])))
+    chunk = np.zeros((10, 7))
+    chunk[:, 2] = 1.0
+    joints, centers, _ = robot.predict(home, gripper, chunk)
+    eef = robot.poses(joints[-1], gripper)[0]["gripper0_eef"][0]
+    np.testing.assert_allclose(centers[-1, -1].numpy(), eef.numpy(), atol=1e-9)
+    assert centers.shape[1] == len(robot.axes) == 11

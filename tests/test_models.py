@@ -257,9 +257,9 @@ def test_gr1_specs_resolve_and_map_joints(monkeypatch, path, name, order):
 def test_vla_guiding_patches_only_when_guided_and_always_restores(monkeypatch):
     vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
     target = SimpleNamespace(forward="original")
-    with vla.VLA.guiding(SimpleNamespace(guide=None, project=None), (target, "forward", "guided")):
+    with vla.VLA.guiding(SimpleNamespace(guide=None, project=None, correct=None), (target, "forward", "guided")):
         assert target.forward == "original"
-    with pytest.raises(RuntimeError), vla.VLA.guiding(SimpleNamespace(guide=print, project=None), (target, "forward", "guided")):
+    with pytest.raises(RuntimeError), vla.VLA.guiding(SimpleNamespace(guide=print, project=None, correct=None), (target, "forward", "guided")):
         assert target.forward == "guided"
         raise RuntimeError
     assert target.forward == "original"
