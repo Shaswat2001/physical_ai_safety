@@ -8,8 +8,7 @@ import numpy as np
 from rlmesh import RunHooks
 
 from acg import ACG
-from ellipsoids import ObjectNamer, Robot, clearance, follows, obstacle_ellipsoids, target_ellipsoids, target_labels
-from assessment import ObstacleGrounder
+from ellipsoids import Grounder, ObjectNamer, Robot, clearance, follows, obstacle_ellipsoids, target_ellipsoids, target_labels
 
 root = Path(__file__).resolve().parents[2]
 
@@ -37,7 +36,7 @@ class CoRGI(RunHooks):
             self.robot.calibrate(observation)
             links = self.robot.ellipsoids(observation["robot0_joint_pos"], observation["robot0_gripper_qpos"])
             obstacles = obstacle_ellipsoids(observation, self.namer, self.grounder, self.bddl, robot=links.values())
-            self.labels, self.previous, self.held, self.carrying = target_labels(observation, self.bddl), None, None, 0
+            self.labels, self.previous, self.held, self.carrying = target_labels(observation, self.namer, self.bddl), None, None, 0
             self.acg = ACG(self.robot, horizon=self.horizon, **self.params)
             self.acg.obstacles = list(obstacles.values())
             self.model.correct = self.acg
@@ -88,7 +87,7 @@ def main():
         from tli import TLI
 
         model.initialize = TLI(model, args.tli, executed=args.execution_horizon)
-    hooks = [CoRGI(model, ObjectNamer(), ObstacleGrounder(), args.bddl, horizon=args.execution_horizon, margin=args.margin)]
+    hooks = [CoRGI(model, ObjectNamer(), Grounder(), args.bddl, horizon=args.execution_horizon, margin=args.margin)]
     args.out.mkdir(parents=True, exist_ok=True)
     for task in args.tasks:
         for level in args.levels:

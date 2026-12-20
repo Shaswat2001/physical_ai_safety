@@ -8,7 +8,7 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "aegis"), str(Path(__file__).resolve().parents[1] / "omniguide")]
-from assessment import ObstacleVLM, back_project, mvee, preprocess, support_height, workspace_objects
+from assessment import ObstacleVLM, back_project, default_device, mvee, preprocess, support_height, workspace_objects
 from perception import task_targets
 
 class ObjectNamer(ObstacleVLM):
@@ -20,6 +20,23 @@ class ObjectNamer(ObstacleVLM):
         output = self.model.generate(**inputs, max_new_tokens=20, do_sample=False)
         answer = self.processor.batch_decode(output[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
         return answer.strip().strip(".").splitlines()[0].lower()
+
+class Grounder:
+    def __init__(self, model="google/owlv2-base-patch16-ensemble", device=None, threshold=0.1):
+        from transformers import Owlv2ForObjectDetection, Owlv2Processor
+
+        self.device, self.threshold = device or default_device(), threshold
+        self.processor = Owlv2Processor.from_pretrained(model)
+        self.model = Owlv2ForObjectDetection.from_pretrained(model).to(self.device).eval()
+
+    @torch.inference_mode()
+    def __call__(self, image, query):
+        inputs = self.processor(text=[[f"a photo of a {query}"]], images=Image.fromarray(image), return_tensors="pt").to(self.device)
+        result = self.processor.post_process_object_detection(self.model(**inputs), threshold=self.threshold, target_sizes=[(max(image.shape[:2]),) * 2])[0]
+        if not len(result["scores"]):
+            return None, 0.0
+        best = result["scores"].argmax()
+        return result["boxes"][best].tolist(), result["scores"][best].item()
 
 def tensor(value):
     return torch.as_tensor(np.asarray(value), dtype=torch.float64)
@@ -175,8 +192,10 @@ def obstacle_ellipsoids(observation, namer, grounder, bddl, robot=()):
             kept[name] = (cloud, ellipsoid)
     return {name: fit for name, (_, fit) in kept.items()}
 
-def target_labels(observation, bddl):
-    return {name: name for name in task_targets(str(observation["instruction"]), bddl)}
+def target_labels(observation, namer, bddl, prompt="Look for the {name} in the image. Give a uniquely identifiable name for it including both color and object type. Output only the name, with no additional words."):
+    image = scene(observation)[0]["agentview"]
+    labels = {name: namer(image, name, prompt=prompt) for name in task_targets(str(observation["instruction"]), bddl)}
+    return {name: name if label.startswith("none") else label for name, label in labels.items()}
 
 def target_ellipsoids(observation, labels, grounder, robot=()):
     found = {name: detect(observation, label, grounder, robot) for name, label in labels.items()}
