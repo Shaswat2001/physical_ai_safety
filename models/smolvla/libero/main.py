@@ -5,6 +5,7 @@ from vla import VLA, default_device, libero_action
 class SmolVLA(VLA):
     native_chunk = 50
     steerable = True
+    initialize = chunk = None
     spec = adapt.ModelSpec(
         allow=("rebind_camera", "drop_action"),
         input={
@@ -39,7 +40,7 @@ class SmolVLA(VLA):
         )
         print(f"smolvla: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation, clip=1.0):
+    def batch(self, observation):
         import torch
 
         batch = {
@@ -48,7 +49,57 @@ class SmolVLA(VLA):
         }
         batch["observation.state"] = torch.tensor(observation["observation.state"], dtype=torch.float32)
         batch["task"] = observation["instruction"]
-        batch = self.preprocess(batch)
+        return self.preprocess(batch)
+
+    def context(self, observation):
+        import torch
+        from lerobot.policies.smolvla.modeling_smolvla import make_att_2d_masks
+        from lerobot.utils.constants import OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
+
+        batch, policy, model = self.batch(observation), self.policy, self.policy.model
+        images, masks = policy.prepare_images(batch)
+        tokens, language = batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK]
+        embeddings, pad, attention = model.embed_prefix(images, masks, tokens, language, state=policy.prepare_state(batch))
+        (hidden, _), cache = model.vlm_with_expert.forward(
+            attention_mask=make_att_2d_masks(pad, attention),
+            position_ids=torch.cumsum(pad, dim=1) - 1,
+            past_key_values=None,
+            inputs_embeds=[embeddings, None],
+            use_cache=model.config.use_cache,
+            fill_kv_cache=True,
+        )
+        size = (hidden.shape[1] - tokens.shape[1] - 1) // len(images)
+        cameras = [hidden[0, i * size : (i + 1) * size].mean(0) for i in range(len(images))]
+        words, weights = hidden[0, len(images) * size : len(images) * size + tokens.shape[1]], language[0, :, None].float()
+        return torch.cat([*cameras, (words * weights).sum(0) / weights.sum()]), pad, cache
+
+    def flow(self, context, x, invert=False):
+        import torch
+
+        steps = self.policy.config.num_steps
+        dt = 1.0 / steps if invert else -1.0 / steps
+        for step in range(steps):
+            timestep = torch.full((1,), step * dt if invert else 1.0 + step * dt, device=x.device)
+            x = x + dt * self.policy.model.denoise_step(prefix_pad_masks=context[1], past_key_values=context[2], x_t=x, timestep=timestep)
+        return x
+
+    def units(self, chunk):
+        import torch
+
+        config = self.policy.config
+        width = config.action_feature.shape[0]
+        zero = self.postprocess(torch.zeros(1, 1, width)).cpu()
+        scale = self.postprocess(torch.ones(1, 1, width)).cpu() - zero
+        x = torch.zeros(1, len(chunk), config.max_action_dim)
+        x[..., :width] = (torch.as_tensor(np.asarray(chunk), dtype=torch.float32) - zero) / scale
+        return x.to(config.device)
+
+    def predict_chunk(self, observation, clip=1.0):
+        import torch
+
+        latent = None if self.initialize is None else self.initialize(observation)
+        noise = None if latent is None else torch.as_tensor(latent, dtype=torch.float32, device=self.policy.config.device)[None]
+        batch = self.batch(observation)
         model, denoise = self.policy.model, self.policy.model.denoise_step
         width = self.policy.config.action_feature.shape[0]
 
@@ -74,5 +125,6 @@ class SmolVLA(VLA):
             return v_t
 
         with self.guiding((model, "denoise_step", steered)), torch.no_grad():
-            chunk = self.policy.predict_action_chunk(batch)
-        return self.postprocess(chunk)[0].cpu().numpy()
+            chunk = self.policy.predict_action_chunk(batch, noise=noise)
+        self.chunk = self.postprocess(chunk)[0].cpu().numpy()
+        return self.chunk

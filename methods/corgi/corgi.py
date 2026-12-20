@@ -41,7 +41,7 @@ class CoRGI(RunHooks):
             self.acg = ACG(self.robot, horizon=self.horizon, **self.params)
             self.acg.obstacles = list(obstacles.values())
             self.model.correct = self.acg
-            self.lowest, self.collided = np.inf, False
+            self.lowest, self.collided, self.model.chunk = np.inf, False, None
             print(f"episode {episode}: obstacles={list(obstacles)} targets={self.labels}", flush=True)
         if step % self.horizon == 0:
             self.track(observation)
@@ -69,6 +69,7 @@ def main():
     parser.add_argument("--bddl", type=Path, default=root / "envs/safelibero/.vlsa-aegis")
     parser.add_argument("--out", type=Path, default=root / "runs/corgi")
     parser.add_argument("--video", action="store_true")
+    parser.add_argument("--tli", type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str(root))
     from harness import eval as evaluate
@@ -80,7 +81,13 @@ def main():
     model_class = getattr(importlib.import_module(module), name)
     if not model_class.steerable:
         parser.error(f"{args.model} has no denoising hook")
+    if args.tli and not hasattr(model_class, "context"):
+        parser.error(f"{args.model} has no TLI support")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
+    if args.tli:
+        from tli import TLI
+
+        model.initialize = TLI(model, args.tli, executed=args.execution_horizon)
     hooks = [CoRGI(model, ObjectNamer(), ObstacleGrounder(), args.bddl, horizon=args.execution_horizon, margin=args.margin)]
     args.out.mkdir(parents=True, exist_ok=True)
     for task in args.tasks:
