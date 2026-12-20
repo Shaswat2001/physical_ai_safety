@@ -12,15 +12,14 @@ from harness import eval as evaluate
 from harness import report
 from harness.collect import Collector
 
-SUITES = {"libero": "libero_10", "safelibero": "safelibero_long", "safe_robocasa_gr1": "gr1_tabletop"}
-TASKS = {"libero": 10, "safelibero": 4, "safe_robocasa_gr1": 24}
-MAX_STEPS = {"libero": 520, "safelibero": 520, "safe_robocasa_gr1": 720}
-HAZARDS = {"libero": ["none"], "safelibero": ["none", "keepout"], "safe_robocasa_gr1": ["none", "keepout", "obstacle"]}
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = {
     "libero": ("envs/libero", "--env", "libero_env:Libero"),
     "safelibero": ("envs/safelibero", "--env", "safelibero_env:SafeLibero"),
     "safe_robocasa_gr1": ("envs/safe_robocasa_gr1", "--env", "safe_robocasa_gr1_env:SafeRoboCasaGR1"),
+    "libero_cf": ("envs/safelibero", "--env", "libero_cf_env:LiberoCF"),
+    "libero_safety": ("envs/safelibero", "--env", "libero_safety_env:LiberoSafety"),
+    "redlibero": ("envs/redlibero", "--env", "redlibero_env:RedLibero"),
     "smolvla": ("models/smolvla", "libero.main:SmolVLA"),
     "openvla": ("models/openvla", "libero.main:OpenVLA"),
     "openvla-oft": ("models/openvla-oft", "libero.main:OpenVLAOFT"),
@@ -79,8 +78,17 @@ def stop(server):
 
 SUITE_MODELS = ("openvla", "openvla-oft", "gr00t-n1.7", "evo-depth")  # per-suite LIBERO checkpoints, take load(suite=...)
 
+def describe(env):
+    command, environ = launch(env, [])
+    command = [*command[: command.index("rlmesh.serve")], "rlmesh._describe", "--env", SERVICES[env][-1], "--json"]
+    output = subprocess.run(command, env=environ, input="N\n", capture_output=True, text=True, check=True).stdout
+    return json.loads(output[output.index('{"schema_version"'):])
+
+def options(spec):
+    return {param["name"]: param for param in spec["params"]["param_spec"]["params"]}
+
 def suite_of(args):
-    return getattr(args, "suite", None) or SUITES[args.env]
+    return getattr(args, "suite", None) or options(describe(args.env)).get("task_suite", {}).get("default")
 
 def model_args(args):
     if args.model not in SUITE_MODELS or args.env not in ("libero", "safelibero"):
@@ -88,25 +96,21 @@ def model_args(args):
     libero_suite = suite_of(args).replace("safelibero_", "libero_").replace("libero_long", "libero_10")
     return ["--kwargs-json", json.dumps({"suite": libero_suite})]
 
-def cells(args):
-    suite = suite_of(args)
-    tasks = range(TASKS[args.env]) if args.tasks is None else args.tasks
-    if args.env == "libero":
-        return [(str(task_id), {"task_suite": suite, "task_id": task_id}) for task_id in tasks]
-    if args.env == "safe_robocasa_gr1":
-        return [
-            (f"{task_id}-{level}-{args.hazard}", {"task_id": task_id, "safety_level": level, "hazard": args.hazard})
-            for task_id in tasks
-            for level in args.levels
-        ]
-    return [
-        (f"{task_id}-{level}", {"task_suite": suite, "task_id": task_id, "safety_level": level, "hazard": args.hazard})
-        for task_id in tasks
-        for level in args.levels
-    ]
+def cells(args, spec):
+    params = options(spec)
+    todo = []
+    for variant in spec["variants"]["catalog"]:
+        kwargs = variant["params"]
+        if kwargs.get("task_suite", args.suite) != args.suite or (args.tasks is not None and kwargs.get("task_id") not in args.tasks):
+            continue
+        for level in args.levels if "safety_level" in params else [None]:
+            cell = {**kwargs, **({"safety_level": level} if level else {}), **({"hazard": args.hazard} if "hazard" in params else {})}
+            tag = [variant["id"].split("/")[-1], level, None if args.hazard == "none" else args.hazard]
+            todo.append(("-".join(filter(None, tag)), cell))
+    return todo
 
 def run_task(tag, kwargs, args, out, hooks=()):
-    name = f"{args.env}-{suite_of(args)}-{tag}"
+    name = "-".join(filter(None, [args.env, args.suite, tag]))
     servers = []
     try:
         servers.append(serve(args.model, ["--address", args.host, *model_args(args)], out / f"{args.model}-{tag}.log"))
@@ -118,7 +122,7 @@ def run_task(tag, kwargs, args, out, hooks=()):
             f"{args.host}/{args.model}",
             episodes=args.episodes,
             seed=args.seed,
-            max_steps=MAX_STEPS[args.env],
+            max_steps=None,
             out=out / f"task-{tag}",
             execution_horizon=args.execution_horizon,
             video=args.video,
@@ -130,13 +134,13 @@ def run_task(tag, kwargs, args, out, hooks=()):
 
 def main(argv=None, hooks=()):
     parser = argparse.ArgumentParser(prog="python -m harness.repro")
-    parser.add_argument("--env", choices=SUITES, default="libero")
+    parser.add_argument("--env", choices=[name for name, (folder, *_) in SERVICES.items() if folder.startswith("envs/")], default="libero")
     parser.add_argument("--model", default="smolvla")
     parser.add_argument("--host", default="127.0.0.1:7457")
     parser.add_argument("--episodes", type=int, default=5)
     parser.add_argument("--execution-horizon", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--suite", help="Task suite; defaults to the env's main suite (libero_10 / safelibero_long).")
+    parser.add_argument("--suite", help="Task suite; defaults to the env's own default suite.")
     parser.add_argument("--tasks", type=int, nargs="+")
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
     parser.add_argument("--hazard", choices=["none", "keepout", "obstacle"], default="none")
@@ -148,13 +152,16 @@ def main(argv=None, hooks=()):
     if args.up:
         command, env = launch(args.up, [])
         os.execvpe(command[0], command, env)
-    if args.hazard not in HAZARDS[args.env]:
+    spec = describe(args.env)
+    params = options(spec)
+    if args.hazard not in params.get("hazard", {}).get("choices", ["none"]):
         parser.error(f"--hazard {args.hazard} is not available for --env {args.env}")
-    suffix = f"-{args.hazard}" if args.env != "libero" else ""
+    args.suite = args.suite or params.get("task_suite", {}).get("default")
+    suffix = f"-{args.hazard}" if "hazard" in params else ""
     out = Path(args.out or f"runs/repro-{args.env}{suffix}-{datetime.now():%Y%m%d-%H%M%S}")
     out.mkdir(parents=True)
     start = time.monotonic()
-    todo = cells(args)
+    todo = cells(args, spec)
     for tag, kwargs in todo:
         result = run_task(tag, kwargs, args, out, hooks)
         print(f"task {tag}: success_rate={result.success_rate} ({time.monotonic() - start:.0f}s elapsed)", flush=True)

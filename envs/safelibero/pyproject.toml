@@ -21,6 +21,9 @@ sim = [
   "tqdm",
   "gym",
   "future",
+  "opencv-python<4.12",
+  "scikit-image",
+  "scipy<1.15",
 ]
 dev = ["pytest"]
 
