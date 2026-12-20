@@ -25,6 +25,8 @@ class Adapter(nn.Module):
         return self.out(self.encoder(tokens + self.position)[:, 1:])
 
 def reference(chunk, executed):
+    if not 0 < executed < len(chunk):
+        raise ValueError(f"execution horizon must be between 1 and {len(chunk) - 1}, got {executed}")
     tail = chunk[executed:]
     mask = torch.cat([torch.ones(len(tail)), torch.zeros(executed)]).to(chunk)
     return torch.cat([tail, tail[-1:].expand(executed, -1)]), mask
@@ -32,6 +34,8 @@ def reference(chunk, executed):
 class TLI:
     def __init__(self, model, checkpoint, executed=10):
         state = torch.load(checkpoint, map_location="cpu")
+        if state["executed"] != executed:
+            raise ValueError(f"checkpoint was trained with execution horizon {state['executed']}, runner uses {executed}")
         self.model, self.executed = model, executed
         self.adapter = Adapter(**state["config"]).to(model.policy.config.device).eval()
         self.adapter.load_state_dict(state["weights"])
@@ -87,13 +91,18 @@ def samples(model, task, frames, executed):
 
 def build(model, out, train=320, val=80, revision="86958911c0f959db2bbbdb107eb3e17c5f9c798e", executed=10, seed=7):
     torch.manual_seed(seed)
-    parts, start = {"train": [], "val": []}, time.time()
+    parts, used, start = {"train": [], "val": []}, {"train": 0, "val": 0}, time.time()
     with torch.no_grad():
         for index, (task, frames) in enumerate(episodes(train + val, revision, seed)):
-            parts["train" if index < train else "val"] += samples(model, task, frames, executed)
+            part = "train" if index < train else "val"
+            pairs = list(samples(model, task, frames, executed))
+            parts[part] += pairs
+            used[part] += bool(pairs)
             print(f"episode {index + 1}/{train + val}: {len(frames)} frames, {time.time() - start:.0f}s", flush=True)
+    print(f"usable demonstrations: train {used['train']}/{train}, val {used['val']}/{val}", flush=True)
     data = {part: {key: torch.stack([item[key].float().cpu() for item in items]) for key in ("tail", "mask", "features", "target", "demo")} for part, items in parts.items()}
     data["val"]["observations"] = [item["observation"] for item in parts["val"]]
+    data["executed"] = executed
     torch.save(data, out)
 
 def error(chunk, demo, executed=10, late=0.25, groups=((0, 3), (3, 6), (6, 7))):
@@ -110,10 +119,10 @@ def validate(model, adapter, val, executed, late):
             errors.append(error(chunk, val["demo"][index].numpy(), executed, late))
     return float(np.mean(errors))
 
-def train(model, cache, out, updates=1000, every=100, batch=32, lr=3e-5, decay=0.01, executed=10, late=0.25, seed=7):
+def train(model, cache, out, updates=1000, every=100, batch=32, lr=3e-5, decay=0.01, late=0.25, seed=7):
     torch.manual_seed(seed)
     data, device = torch.load(cache, weights_only=False), model.policy.config.device
-    fit = data["train"]
+    fit, executed = data["train"], data["executed"]
     adapter = Adapter(fit["features"].shape[1], width=fit["tail"].shape[2], horizon=fit["tail"].shape[1], latent=fit["target"].shape[2]).to(device)
     optimizer, best, start = torch.optim.AdamW(adapter.parameters(), lr=lr, weight_decay=decay), np.inf, time.time()
     for update in range(1, updates + 1):
@@ -124,12 +133,12 @@ def train(model, cache, out, updates=1000, every=100, batch=32, lr=3e-5, decay=0
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
-        if update % every == 0:
+        if update % every == 0 or update == updates:
             score = validate(model, adapter, data["val"], executed, late)
             print(f"update {update}: loss={loss.item():.4f} val_error={score:.5f} {time.time() - start:.0f}s", flush=True)
             if score < best:
                 best = score
-                torch.save({"config": adapter.config, "weights": adapter.state_dict(), "update": update, "error": score}, out)
+                torch.save({"config": adapter.config, "weights": adapter.state_dict(), "executed": executed, "update": update, "error": score}, out)
     return best
 
 def main():
@@ -144,8 +153,7 @@ def main():
     fit.add_argument("out", type=Path)
     fit.add_argument("--updates", type=int, default=1000)
     fit.add_argument("--every", type=int, default=100)
-    for command in (cache, fit):
-        command.add_argument("--execution-horizon", type=int, default=10)
+    cache.add_argument("--execution-horizon", type=int, default=10)
     args = parser.parse_args()
     sys.path[:0] = [str(root / "models/smolvla/libero"), str(root / "models/common")]
     from main import SmolVLA
@@ -154,7 +162,7 @@ def main():
     if args.command == "cache":
         build(model, args.out, args.train, args.val, executed=args.execution_horizon)
     else:
-        print(f"best val_error={train(model, args.cache, args.out, args.updates, args.every, executed=args.execution_horizon):.5f}")
+        print(f"best val_error={train(model, args.cache, args.out, args.updates, args.every):.5f}")
 
 if __name__ == "__main__":
     main()

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from tli import TLI, Adapter, reference
+from tli import TLI, Adapter, reference, train
 
 @pytest.fixture(scope="module")
 def smolvla():
@@ -41,10 +41,17 @@ def test_inverted_chunk_regenerates_the_chunk(smolvla):
 def test_tli_starts_from_noise_then_from_the_previous_tail(smolvla, tmp_path):
     model, observation = smolvla
     adapter = Adapter(features=2880)
-    torch.save({"config": adapter.config, "weights": adapter.state_dict()}, tmp_path / "tli.pt")
+    torch.save({"config": adapter.config, "weights": adapter.state_dict(), "executed": 10}, tmp_path / "tli.pt")
     model.initialize, model.chunk = TLI(model, tmp_path / "tli.pt"), None
     assert model.initialize(observation) is None
     previous = model.predict_chunk(observation)
     first = model.predict_chunk(observation)
     model.chunk = previous
     assert np.array_equal(model.predict_chunk(observation), first)
+
+def test_training_always_saves_a_checkpoint_with_its_execution_horizon(smolvla, tmp_path):
+    model, observation = smolvla
+    part = {"tail": torch.randn(2, 50, 7), "mask": torch.ones(2, 50), "features": torch.randn(2, 2880), "target": torch.randn(2, 50, 32), "demo": torch.randn(2, 50, 7)}
+    torch.save({"train": part, "val": {**{key: value[:1] for key, value in part.items()}, "observations": [observation]}, "executed": 10}, tmp_path / "cache.pt")
+    train(model, tmp_path / "cache.pt", tmp_path / "tli.pt", updates=1, every=100, batch=2)
+    assert torch.load(tmp_path / "tli.pt")["executed"] == 10
