@@ -271,3 +271,12 @@ def test_vla_projection_converts_translation_correction_to_model_velocity(monkey
     shift = np.r_[0.1, -0.2, 0.3, 9, 9, 9, 9]
     correction = vla.VLA.projection(SimpleNamespace(project=lambda chunk: chunk + shift), real, scale, -0.1)
     np.testing.assert_allclose(correction, np.tile(shift[:3] / 0.5 / -0.1, (2, 1)))
+
+
+def test_predict_chunk_takes_no_second_positional_so_rlmesh_horizon_never_lands_in_clip():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "models"
+    defs = [node for path in root.rglob("*.py") if ".venv" not in path.parts for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.FunctionDef) and node.name == "predict_chunk"]
+    assert len(defs) > 10 and all(len(node.args.args) == 2 for node in defs)

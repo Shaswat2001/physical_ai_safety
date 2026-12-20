@@ -32,7 +32,7 @@ class MolmoAct2(VLA):
         self.norm_tag, self.steps = norm_tag, steps
         print(f"molmoact2: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import itertools
 
         import torch

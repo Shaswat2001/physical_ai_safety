@@ -94,7 +94,7 @@ class SmolVLA(VLA):
         x[..., :width] = (torch.as_tensor(np.asarray(chunk), dtype=torch.float32) - zero) / scale
         return x.to(config.device)
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         latent = None if self.initialize is None else self.initialize(observation)

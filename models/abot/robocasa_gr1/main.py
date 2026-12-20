@@ -18,7 +18,7 @@ class ABotGR1(ABot):
         super().load(checkpoint, revision, weights)
         self.parts = parts
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         state = gr1_state(observation, self.parts)
         example = {"image": [np.asarray(observation["image"])], "lang": observation["prompt"], "state": state[None].astype(np.float32)}
         return self.unnormalize(self.normalized(example, clip))

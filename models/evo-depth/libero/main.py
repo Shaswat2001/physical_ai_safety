@@ -83,7 +83,7 @@ class EvoDepth(VLA):
     def padded(self, values):
         return np.pad(np.asarray(values, dtype=np.float32), (0, self.width - len(values)))
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         frames = [np.asarray(observation[key]) for key in ("image", "wrist_image")]

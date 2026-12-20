@@ -46,7 +46,7 @@ class XiaomiRobotics0(VLA):
         self.rng = np.random.default_rng()
         print(f"xiaomi-robotics-0: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         device, dtype = self.model.device, self.model.dtype

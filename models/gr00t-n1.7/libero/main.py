@@ -53,7 +53,7 @@ class Gr00tN17(VLA):
     def on_episode_end(self):
         self.policy.reset()
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         state = np.asarray(observation["state"], dtype=np.float32)

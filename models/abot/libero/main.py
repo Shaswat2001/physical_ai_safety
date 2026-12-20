@@ -25,6 +25,6 @@ class ABotLibero(ABot):
     ):
         super().load(checkpoint, revision, weights, vggt=vggt, vggt_revision=vggt_revision)
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         example = {"image": [np.asarray(observation["image"]), np.asarray(observation["wrist_image"])], "lang": observation["prompt"]}
         return self.unnormalize(self.normalized(example, clip)[:, -7:])

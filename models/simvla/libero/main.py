@@ -50,7 +50,7 @@ class SimVLA(VLA):
         self.steps = steps
         print(f"simvla: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
         inputs = self.processor(images=[[observation["image"], observation["wrist_image"]]], language_instruction=[observation["prompt"]])

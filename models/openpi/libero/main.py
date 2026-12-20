@@ -26,7 +26,7 @@ class OpenPI(VLA):
         self.samplers = {}
         print(f"openpi: loaded {checkpoint}")
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         if self.guide is None and self.project is None:
             return self.policy.infer(observation)["actions"]
         import jax
