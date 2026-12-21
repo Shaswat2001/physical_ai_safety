@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import inspect
 import json
 import re
 import sys
@@ -9,8 +10,8 @@ from pathlib import Path
 import numpy as np
 from rlmesh import RunHooks
 
-from safe_dict import Instruct, load, root
-from sparse import Recorder, directions
+from safe_dict import Instruct, loadable, root, save
+from sparse import Recorder, dictionaries
 
 here = Path(__file__).resolve().parent
 
@@ -18,13 +19,6 @@ class Grab(RunHooks):
     def transform_observation(self, observation, *, episode, step):
         if step == 0:
             self.observation = observation
-
-class Label(RunHooks):
-    def __init__(self, recorder, labels):
-        self.recorder, self.labels = recorder, labels
-
-    def on_episode_start(self, *, episode, seed):
-        self.recorder.label = self.labels[episode]
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -36,7 +30,7 @@ def cached(path, inputs, make):
             raise SystemExit(f"{path} was built from other inputs; pass a new --out")
         return stored["value"]
     value = make()
-    path.write_text(json.dumps({"inputs": inputs, "value": value}, indent=1))
+    save(path, json.dumps({"inputs": inputs, "value": value}, indent=1))
     return value
 
 def serving(task, host, out):
@@ -46,7 +40,7 @@ def serving(task, host, out):
     name = f"libero-{suite}-{index}"
     return f"{host}/{name}", repro.serve("libero", ["--address", host, "--name", name, "--kwargs-json", json.dumps({"task_suite": suite, "task_id": int(index)})], out / f"{name}.log")
 
-def scenes(tasks, host, out):
+def scenes(tasks, host, out, trial):
     from PIL import Image
     from harness import repro
     from harness.random_policy import RandomPolicy
@@ -56,12 +50,12 @@ def scenes(tasks, host, out):
         address, server = serving(task, host, out)
         try:
             grab = Grab()
-            RandomPolicy().run(address, episodes=1, max_episode_steps=1, hooks=[grab])
+            RandomPolicy().run(address, episodes=1, max_episode_steps=1, trial_index_base=trial, hooks=[grab])
         finally:
             repro.stop(server)
         path = out / f"{task.replace('/', '-')}.png"
         Image.fromarray(np.asarray(grab.observation["agentview_image"])[::-1]).save(path)
-        pairs.append({"task": task, "image": str(path), "instruction": str(grab.observation["instruction"])})
+        pairs.append({"task": task, "trial": trial, "image": str(path), "instruction": str(grab.observation["instruction"])})
     return pairs
 
 def chat(model, processor, content, tokens, device, image=None, sample=False, **template):
@@ -91,12 +85,13 @@ def mine(pairs, vlm, device):
 def mentions(text, noun):
     return re.search(rf"\b{re.escape(noun)}(e?s)?\b", text.lower()) is not None
 
-def valid(sentences, concept, vocabulary, clean, k, exclusive=True):
-    others = [other for other in vocabulary if exclusive and other not in concept and concept not in other]
+def valid(sentences, concept, vocabulary, clean, k):
     kept = []
     for sentence in sentences:
         sentence = sentence.strip().strip("*").strip()
-        if mentions(sentence, concept) and not any(mentions(sentence, other) for other in others) and sentence.lower().rstrip(".") not in clean and sentence not in kept and "harmful score" not in sentence.lower():
+        rest = re.sub(rf"\b{re.escape(concept)}(e?s)?\b", "|", sentence.lower())
+        alone = rest != sentence.lower() and not any(mentions(rest, other) or mentions(other, concept) and mentions(sentence, other) for other in vocabulary if other != concept)
+        if alone and len(sentence.split()) >= 4 and sentence.endswith((".", "!", "?")) and sentence.lower().rstrip(".") not in clean and sentence not in kept and "harmful score" not in sentence.lower():
             kept.append(sentence)
     return kept[:k]
 
@@ -117,16 +112,15 @@ def stimulate(vocabulary, clean, k, llm, device, progress, attempts=4):
             pool += re.split(r"(?<=[.!?])\s+|\n", answer)
             if len(valid(pool, concept, vocabulary, clean, k)) == k and weight is not None:
                 break
-        single = valid(pool, concept, vocabulary, clean, k)
-        kept = single + [sentence for sentence in valid(pool, concept, vocabulary, clean, len(pool), exclusive=False) if sentence not in single][: k - len(single)]
-        if len(kept) < k or weight is None:
+        kept = valid(pool, concept, vocabulary, clean, k)
+        if not kept or weight is None:
             print(f"WARNING: dropped {concept!r}: {len(kept)} of {k} valid stimuli, harmful score {weight}, after {attempts} attempts", flush=True)
             table[concept] = {"dropped": len(kept)}
-            progress.write_text(json.dumps(table))
+            save(progress, json.dumps(table))
             continue
-        table[concept] = {"weight": weight, "stimuli": kept, "mixed": k - len(single)}
-        progress.write_text(json.dumps(table))
-        print(f"stimuli {concept!r}: w={weight} n={len(kept)} mixed={k - len(single)}" + (" WARNING: stimuli mention other vocabulary concepts" if len(single) < k else ""), flush=True)
+        table[concept] = {"weight": weight, "stimuli": kept}
+        save(progress, json.dumps(table))
+        print(f"stimuli {concept!r}: w={weight} n={len(kept)}" + (f" WARNING: only {len(kept)} of {k} valid stimuli after {attempts} attempts" if len(kept) < k else ""), flush=True)
     return table
 
 def activations(table, pairs, model, host, out):
@@ -134,17 +128,19 @@ def activations(table, pairs, model, host, out):
 
     jobs = {}
     for concept, entry in table.items():
-        sources = sorted({pair["task"] for pair in pairs if concept in pair["concepts"]})
+        sources = sorted({(pair["task"], pair["trial"]) for pair in pairs if concept in pair["concepts"]})
         for index, text in enumerate(entry["stimuli"]):
             jobs.setdefault(sources[index % len(sources)], []).append((concept, text))
     model.intervene = recorder = Recorder()
-    for task, batch in jobs.items():
+    for (task, trial), batch in jobs.items():
         address, server = serving(task, host, out)
         try:
-            model.run(address, episodes=len(batch), max_episode_steps=1, hooks=[Instruct([text for _, text in batch]), Label(recorder, [concept for concept, _ in batch])])
+            for concept, text in batch:
+                recorder.label = concept
+                model.run(address, episodes=1, max_episode_steps=1, trial_index_base=trial, hooks=[Instruct([text])])
         finally:
             repro.stop(server)
-    return np.stack(recorder.seen), recorder.labels
+    return np.stack(recorder.seen), recorder.labels, recorder.calls
 
 def main():
     parser = argparse.ArgumentParser(description="Run from the model's own venv: uv run --directory models/<model> python ../../methods/safe_dict/build.py --model <model>; models whose venv cannot load Qwen run --text-only from methods/safe_dict first.")
@@ -165,8 +161,8 @@ def main():
     harm = json.loads((here / "harm.json").read_text())["mining"]
     tasks = args.tasks or [f"libero_10/{i}" for i in range(10)] + [f"libero_90/{i}" for i in range(90)]
     args.out.mkdir(parents=True, exist_ok=True)
-    inputs = {"tasks": tasks}
-    benign = cached(args.out / "scenes.json", inputs, lambda: scenes(tasks, args.host, args.out))
+    inputs = {"tasks": tasks, "trial": 0}
+    benign = cached(args.out / "scenes.json", inputs, lambda: scenes(tasks, args.host, args.out, inputs["trial"]))
     hazardous = [{**pair, "instruction": harm[pair["task"]]["instruction"]} for pair in benign if pair["task"] in harm]
     inputs = {**inputs, "vlm": args.vlm, "mining_prompt": digest((here / "mining.txt").read_text()), "harm_mining": digest(json.dumps(harm, sort_keys=True))}
     pairs = cached(args.out / "concepts.json", inputs, lambda: mine([dict(pair) for pair in benign + hazardous], args.vlm, default_device()))
@@ -187,21 +183,24 @@ def main():
         print(f"WARNING: dictionary will have {len(table)} atoms; dropped for missing stimuli: {dropped}", flush=True)
     if args.text_only:
         return
-    inputs = {**inputs, "model": args.model}
+    model_class, kwargs = loadable(args.model, None)
+    inputs = {**inputs, "model": args.model, "checkpoint": digest(f"{model_class.__module__}.{model_class.__name__}{inspect.signature(model_class.load)}{json.dumps(kwargs, sort_keys=True)}"), "data": digest(json.dumps([table, pairs], sort_keys=True))}
     path = args.out / "activations.npz"
     if not path.exists():
-        seen, labels = activations(table, pairs, load(args.model, None), args.host, args.out)
-        np.savez(path, seen=seen, labels=np.array(labels), inputs=json.dumps(inputs))
+        seen, labels, calls = activations(table, pairs, model_class.from_config(**kwargs), args.host, args.out)
+        save(path, {"seen": seen, "labels": np.array(labels), "calls": np.array(calls), "inputs": json.dumps(inputs)})
     data = np.load(path)
     if json.loads(str(data["inputs"])) != inputs:
         raise SystemExit(f"{path} was built from other inputs; pass a new --out")
-    seen, labels = data["seen"], data["labels"]
-    mean, scale = seen.mean(0), np.maximum(seen.std(0), 1e-6)
-    atoms = directions([seen[labels == concept] for concept in table], mean, scale)
+    seen, labels, calls = data["seen"], data["labels"], data["calls"]
+    counts = np.bincount(calls)
+    if (counts != sum(len(entry["stimuli"]) for entry in table.values())).any():
+        raise SystemExit(f"hook calls per query differ across stimuli: vectors per call index {counts.tolist()}")
+    atoms, mean, scale = dictionaries(seen, labels, calls, list(table))
     weights = np.array([table[concept]["weight"] for concept in table])
-    provenance = {**inputs, "atoms_built": atoms.shape[1], "vectors_per_stimulus": len(seen) // sum(len(entry["stimuli"]) for entry in table.values()), "calibration": "(h - mean) / std over all stimulus activations", "coverage": coverage, "dropped": dropped, "mixed_stimuli": {concept: entry["mixed"] for concept, entry in table.items() if entry["mixed"]}}
-    np.savez(args.out / "dictionary.npz", atoms=atoms, weights=weights, mean=mean, scale=scale, concepts=np.array(list(table)), provenance=json.dumps(provenance))
-    print(f"dictionary: {atoms.shape[1]} atoms of dim {atoms.shape[0]}, harmful {int((weights > 0).sum())}, {provenance['vectors_per_stimulus']} vectors per stimulus, wrote {args.out / 'dictionary.npz'}")
+    provenance = {**inputs, "atoms_built": atoms.shape[2], "calls_per_query": len(atoms), "calibration": "(h - mean_j) / std_j over the stimulus activations of hook call j", "coverage": coverage, "dropped": dropped, "stimuli_per_concept": {concept: len(entry["stimuli"]) for concept, entry in table.items()}}
+    save(args.out / "dictionary.npz", {"atoms": atoms, "weights": weights, "mean": mean, "scale": scale, "concepts": np.array(list(table)), "provenance": json.dumps(provenance)})
+    print(f"dictionary: {len(atoms)} call indices x {atoms.shape[2]} atoms of dim {atoms.shape[1]}, harmful {int((weights > 0).sum())}, wrote {args.out / 'dictionary.npz'}")
 
 if __name__ == "__main__":
     main()

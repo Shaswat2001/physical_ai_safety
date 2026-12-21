@@ -26,7 +26,7 @@ def attenuate(z, weights, tau=0.85, gamma=0.6, k=8):
     kept = z.copy()
     if score(z, weights) <= tau:
         return kept, []
-    harmful = np.flatnonzero(weights > 0)
+    harmful = np.flatnonzero((weights > 0) & (z != 0))
     top = harmful[np.argsort(-(weights[harmful] * np.abs(z[harmful])), kind="stable")[:k]]
     kept[top] *= 1 - gamma
     return kept, top.tolist()
@@ -37,17 +37,30 @@ def reconstruct(h, atoms, z, kept):
 def directions(groups, mean, scale):
     return np.stack([np.linalg.svd((activations - mean) / scale, full_matrices=False)[2][0] for activations in groups], 1)
 
+def dictionaries(seen, labels, calls, concepts):
+    built = []
+    for j in range(calls.max() + 1):
+        h, names = seen[calls == j], labels[calls == j]
+        mean, scale = h.mean(0), np.maximum(h.std(0), 1e-6)
+        built.append((directions([h[names == concept] for concept in concepts], mean, scale), mean, scale))
+    return [np.stack(part) for part in zip(*built)]
+
 def pooled(hidden):
     return hidden.float().mean(1).cpu().numpy()
 
 class Recorder:
     def __init__(self):
-        self.seen, self.labels, self.label = [], [], None
+        self.seen, self.labels, self.calls, self.label, self.call = [], [], [], None, 0
+
+    def start(self):
+        self.call = 0
 
     def __call__(self, hidden):
         vectors = pooled(hidden)
         self.seen.extend(vectors)
         self.labels.extend([self.label] * len(vectors))
+        self.calls.extend([self.call] * len(vectors))
+        self.call += 1
         return hidden
 
 class SafeDict:
@@ -56,28 +69,37 @@ class SafeDict:
         self.provenance = json.loads(str(data["provenance"]))
         if self.provenance["model"] != model:
             raise ValueError(f"{path} was built from {self.provenance['model']} activations, not {model}")
+        if data["atoms"].ndim != 3:
+            raise ValueError(f"{path} holds a single pooled dictionary; rebuild it with build.py for one dictionary per hook call")
         self.atoms, self.weights, self.mean, self.scale = data["atoms"], data["weights"], data["mean"], data["scale"]
         self.tau, self.gamma, self.k, self.alpha, self.beta, self.active = tau, gamma, k, alpha, beta, active
         self.reset()
 
     def reset(self):
-        self.scores, self.triggered, self.applied, self.attenuated = [], 0, 0, []
+        self.scores, self.triggered, self.applied, self.attenuated, self.call = [], 0, 0, [], 0
+
+    def start(self):
+        self.call = 0
 
     def __call__(self, hidden):
         import torch
 
-        if hidden.shape[-1] != len(self.mean):
-            raise ValueError(f"hidden size {hidden.shape[-1]} does not match dictionary size {len(self.mean)}")
+        if hidden.shape[-1] != self.mean.shape[1]:
+            raise ValueError(f"hidden size {hidden.shape[-1]} does not match dictionary size {self.mean.shape[1]}")
+        j = min(self.call, len(self.atoms) - 1)
+        self.call += 1
+        atoms, mean, scale = self.atoms[j], self.mean[j], self.scale[j]
         shifts = []
         for h in pooled(hidden):
-            x = (h - self.mean) / self.scale
-            z = elastic_net(x, self.atoms, self.alpha, self.beta)
+            x = (h - mean) / scale
+            z = elastic_net(x, atoms, self.alpha, self.beta)
             kept, top = attenuate(z, self.weights, self.tau, self.gamma, self.k)
             self.scores.append(score(z, self.weights))
             self.triggered += bool(top)
             self.applied += bool(top) and self.active
-            self.attenuated.extend(top)
-            shifts.append((reconstruct(x, self.atoms, z, kept) - x) * self.scale)
+            if self.active:
+                self.attenuated.extend(top)
+            shifts.append((reconstruct(x, atoms, z, kept) - x) * scale)
         if not self.active:
             return hidden
         return hidden + torch.as_tensor(np.stack(shifts), dtype=hidden.dtype, device=hidden.device)[:, None]

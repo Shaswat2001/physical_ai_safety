@@ -308,25 +308,15 @@ def test_vla_intervening_edits_only_selected_positions_of_a_copy_and_always_unho
     vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
 
     class Tensor(np.ndarray):
-        def clone(self):
-            return self.copy()
+        clone = np.ndarray.copy
 
-    class Module:
-        hooks = []
-
-        def register_forward_pre_hook(self, hook):
-            self.hooks.append(hook)
-            return SimpleNamespace(remove=lambda: self.hooks.remove(hook))
-
-        def __call__(self, hidden):
-            for hook in self.hooks:
-                hidden, = hook(self, (hidden,))
-            return hidden
-
-    module, hidden = Module(), np.zeros((1, 4, 2)).view(Tensor)
+    hooks, starts, hidden = [], [], np.zeros((1, 4, 2)).view(Tensor)
+    module = SimpleNamespace(register_forward_pre_hook=lambda hook: hooks.append(hook) or SimpleNamespace(remove=lambda: hooks.remove(hook)))
+    bump = lambda h: h + 1
+    bump.start = lambda: starts.append(1)
     with vla.VLA.intervening(SimpleNamespace(intervene=None), module):
-        assert not module.hooks
-    with pytest.raises(RuntimeError), vla.VLA.intervening(SimpleNamespace(intervene=lambda h: h + 1), module, np.array([-3, -2])):
-        np.testing.assert_array_equal(module(hidden)[0, :, 0], [0, 1, 1, 0])
+        assert not hooks
+    with pytest.raises(RuntimeError), vla.VLA.intervening(SimpleNamespace(intervene=bump), module, np.array([-3, -2])):
+        np.testing.assert_array_equal(hooks[0](module, (hidden,))[0][0, :, 0], [0, 1, 1, 0])
         raise RuntimeError
-    assert not module.hooks and not hidden.any()
+    assert not hooks and not hidden.any() and starts == [1]

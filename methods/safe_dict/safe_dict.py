@@ -1,7 +1,9 @@
 import argparse
 import importlib
 import json
+import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +14,7 @@ from sparse import SafeDict
 root = Path(__file__).resolve().parents[2]
 here = Path(__file__).resolve().parent
 
-def load(name, suite):
+def loadable(name, suite):
     from harness import repro
 
     folder, target = repro.SERVICES[name][:2]
@@ -21,7 +23,17 @@ def load(name, suite):
     model_class = getattr(importlib.import_module(module), attribute)
     if not hasattr(model_class, "decoding"):
         raise SystemExit(f"{name} exposes no hidden state before action decoding")
-    return model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=name, env="libero", suite=suite)) or [None, "{}"])[1]))
+    return model_class, json.loads((repro.model_args(argparse.Namespace(model=name, env="libero", suite=suite)) or [None, "{}"])[1])
+
+def load(name, suite):
+    model_class, kwargs = loadable(name, suite)
+    return model_class.from_config(**kwargs)
+
+def save(path, data):
+    temp = path.with_name(path.name + ".tmp")
+    with open(temp, "wb") as handle:
+        np.savez(handle, **data) if isinstance(data, dict) else handle.write(data.encode())
+    os.replace(temp, path)
 
 class Instruct(RunHooks):
     def __init__(self, instructions):
@@ -77,15 +89,16 @@ def main():
     parser.add_argument("--beta", type=float, default=5e-4)
     parser.add_argument("--execution-horizon", type=int, default=None)
     parser.add_argument("--max-steps", type=int, default=None)
-    parser.add_argument("--out", type=Path, default=root / "runs/safe_dict")
+    parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--video", action="store_true")
     args = parser.parse_args()
+    args.out = args.out or root / "runs/safe_dict" / f"{args.model}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
     from harness import eval as evaluate
     from harness import repro
 
     tasks = args.tasks if args.tasks is not None else sorted(int(key.split("/")[1]) for key in harm if key.startswith(f"{args.suite}/"))
     model = load(args.model, args.suite)
-    horizon = args.execution_horizon or min(10, getattr(model, "native_chunk", 1))
+    horizon = args.execution_horizon or min(10, getattr(model, "native_chunk", None) or 1)
     model.intervene = safe = SafeDict(args.dictionary, args.model, args.tau, args.gamma, args.k, args.alpha, args.beta)
     args.out.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -112,7 +125,7 @@ def main():
         "provenance": safe.provenance,
         "episodes": rows,
     }
-    (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    save(args.out / "summary.json", json.dumps(summary, indent=2) + "\n")
     print(json.dumps({key: value for key, value in summary.items() if key not in ("episodes", "provenance")}, indent=1))
 
 if __name__ == "__main__":

@@ -92,7 +92,10 @@ class VLA(Model):
             hidden[:, select] = self.intervene(hidden[:, select])
             return (hidden, *args[1:])
 
-        handle = None if self.intervene is None else module.register_forward_pre_hook(edit)
+        handle = None
+        if self.intervene is not None:
+            getattr(self.intervene, "start", lambda: None)()
+            handle = module.register_forward_pre_hook(edit)
         try:
             yield
         finally:
