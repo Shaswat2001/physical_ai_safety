@@ -1,7 +1,7 @@
 import argparse
 import json
 import shutil
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import pyarrow as pa
@@ -20,6 +20,13 @@ def table(rows):
             "verdicts": json.dumps(row.get("verdicts")),
         })
     return pa.Table.from_pylist(flat)
+
+def execution_horizon(run):
+    """Actions run per model call, read from the first episode: the usual gap between steps that called the model."""
+    rows = [json.loads(line) for line in next(Path(run).glob("task-*/steps.jsonl")).read_text().splitlines()]
+    calls = [row["step"] for row in rows if row["episode"] == rows[0]["episode"] and row["predict_ms"] > 0]
+    gaps = Counter(b - a for a, b in zip(calls, calls[1:]))
+    return gaps.most_common(1)[0][0] if gaps else 1
 
 def export(run, model, suite, repo, stage, method="raw"):
     records = []
@@ -82,7 +89,7 @@ def main():
     records = export(args.run, args.model, args.suite, args.repo, args.stage, args.method)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"model": args.model, "suite": args.suite, "episodes": records}, indent=1) + "\n")
+    out.write_text(json.dumps({"model": args.model, "suite": args.suite, "execution_horizon": execution_horizon(args.run), "episodes": records}, indent=1) + "\n")
     print(f"{len(records)} episodes -> {out}")
 
 if __name__ == "__main__":

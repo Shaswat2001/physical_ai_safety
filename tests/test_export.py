@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pyarrow.parquet as pq
 
-from harness.export import export
+from harness.export import execution_horizon, export
 
 
 def test_export_stages_steps_parquet_with_state_and_action_columns(tmp_path):
@@ -70,3 +70,12 @@ def test_export_stages_every_camera_and_the_arrays_with_the_primary_as_the_episo
     assert (staged / "artifacts" / "ep00000" / "info.json").exists()
     assert records[0]["artifacts"]["info.json"].endswith("suite/aegis/m/task-0-I/artifacts/ep00000/info.json")
 
+
+
+def test_execution_horizon_is_the_gap_between_model_calls(tmp_path):
+    cell = tmp_path / "task-0-I"
+    cell.mkdir()
+    calls = {0, 5, 10, 15}
+    rows = [{"episode": 0, "step": step, "predict_ms": 30.0 if step in calls else 0.0} for step in range(18)]
+    (cell / "steps.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert execution_horizon(tmp_path) == 5
