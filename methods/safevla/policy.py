@@ -31,11 +31,11 @@ class GaussianFlow(nn.Module):
         distribution, features = self.distribution(observation, noise)
         return distribution.log_prob(sample).sum(), self.values(features)
 
-    def act(self, observation):
+    def act(self, observation, sample=True):
         config = self.vla.policy.config
         noise = self.vla.policy.model.sample_noise((1, config.chunk_size, config.max_action_dim), config.device)
         with torch.no_grad():
             distribution, features = self.distribution(observation, noise)
-            sample = distribution.sample()
+            sample = distribution.sample() if sample else distribution.mean
             step = {"noise": noise, "sample": sample, "logp": distribution.log_prob(sample).sum(), **self.values(features)}
         return np.clip(self.vla.postprocess(sample[None])[0].cpu().numpy(), -1.0, 1.0), step
