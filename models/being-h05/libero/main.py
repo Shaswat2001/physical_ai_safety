@@ -74,6 +74,12 @@ class BeingH05(VLA):
                 real = post(clean)
                 grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
                 v[..., columns] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.correct is not None:
+                t = timesteps[0].item() / model.num_timestep_buckets
+                clean = (actions + (1 - t) * v)[0].float().cpu()
+                real = post(clean)
+                correction = self.correction(real, post(clean + 1) - real, v[0][:, columns].float().cpu().numpy(), t, rising=True)
+                v[0, :, columns[:3]] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             if self.project is not None:
                 dt = 1.0 / model.num_inference_timesteps
                 noisy = (actions + dt * v)[0].float().cpu()

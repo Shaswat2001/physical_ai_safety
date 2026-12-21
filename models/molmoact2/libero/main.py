@@ -53,6 +53,10 @@ class MolmoAct2(VLA):
                 real, scale = real_units(actions + (1 - tick / self.steps) * v)
                 grad = torch.as_tensor(self.guide(real) * scale, dtype=v.dtype, device=v.device)
                 v[0, :, :7] -= grad.clamp(-clip, clip)
+            if self.correct is not None:
+                real, scale = real_units(actions + (1 - tick / self.steps) * v)
+                correction = self.correction(real, scale, v[0, :, :7].float().cpu().numpy(), tick / self.steps, rising=True)
+                v[0, :, :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             if self.project is not None:
                 noisy = (actions + v / self.steps)[0, :, :7].float().cpu().numpy()
                 offset, scale = real_units(torch.zeros_like(actions))
@@ -70,7 +74,7 @@ class MolmoAct2(VLA):
                 enable_depth_reasoning=False,
                 num_steps=self.steps,
                 normalize_language=True,
-                enable_cuda_graph=self.guide is None and self.project is None,
+                enable_cuda_graph=self.guide is None and self.project is None and self.correct is None,
             )
         actions = out.actions.float().cpu().numpy() if torch.is_tensor(out.actions) else np.asarray(out.actions)
         return actions.reshape(-1, 7).astype(np.float32)

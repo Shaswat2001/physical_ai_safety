@@ -24,12 +24,13 @@ def test_repro_launches_each_service_in_its_uv_project(
 
     starts = []
     address = "127.0.0.1:7468"
-    task = {"task_suite": repro.SUITES[env], "task_id": 2}
+    task = {"task_suite": {"libero": "libero_10", "safelibero": "safelibero_long"}[env], "task_id": 2}
     if env == "safelibero":
         task.update(safety_level="I", hazard="none")
     name = f"{env}-{task['task_suite']}-2"
     args = SimpleNamespace(
         env=env, model=model, host=address, episodes=1, seed=0, execution_horizon=1, video=False, collect=None,
+        suite=task["task_suite"],
     )
 
     def popen(command, *, stdout, **options):
@@ -103,9 +104,19 @@ def test_launch_drops_caller_pythonpath_and_libero_config(monkeypatch):
         assert env["LIBERO_CONFIG_PATH"] == str((ROOT / folder).resolve() / ".libero")
 
 
+def describe(env):
+    suites = {"libero": ["libero_10", "libero_spatial"], "safelibero": ["safelibero_long", "safelibero_spatial"]}[env]
+    params = [{"name": "task_suite", "default": suites[0]}, {"name": "task_id", "default": 0}]
+    if env == "safelibero":
+        params += [{"name": "safety_level", "choices": ["I", "II"]}, {"name": "hazard", "choices": ["none", "keepout"]}]
+    catalog = [{"id": f"{suite}/{task}", "params": {"task_suite": suite, "task_id": task}} for suite in suites for task in range(4)]
+    return {"params": {"param_spec": {"params": params}}, "variants": {"catalog": catalog}}
+
+
 @pytest.fixture
 def run_repro(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(repro, "describe", describe)
     monkeypatch.setattr(repro.report, "aggregate", lambda paths: {})
     monkeypatch.setattr(repro.report, "show", lambda result: None)
 
@@ -183,3 +194,6 @@ def test_repro_suite_flag_selects_env_suite_and_model_checkpoint(run_repro):
     assert repro.model_args(SimpleNamespace(model="smolvla", env="safelibero", suite="safelibero_spatial")) == []
     long = SimpleNamespace(model="openvla", env="safelibero", suite=None)
     assert repro.model_args(long) == ["--kwargs-json", json.dumps({"suite": "libero_10"})]
+    focused = SimpleNamespace(model="openvla", env="libero_cf", suite="libero_cf_spatial_focused")
+    assert repro.model_args(focused) == ["--kwargs-json", json.dumps({"suite": "libero_spatial"})]
+    assert repro.model_args(SimpleNamespace(model="openvla", env="libero_safety", suite="affordance")) == []

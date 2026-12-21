@@ -68,6 +68,10 @@ class XiaomiRobotics0(VLA):
                 real, scale = real_units(noisy_action + (1 - t) * v)
                 grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=scale.dtype, device=v.device)
                 v[..., :7] -= (grad[None] * scale).clamp(-clip, clip).to(v.dtype)
+            if self.correct is not None:
+                real, scale = real_units(noisy_action + (1 - t) * v)
+                correction = self.correction(real[0].cpu().numpy(), scale[0].cpu().numpy(), v[0, :, :7].float().cpu().numpy(), float(t.reshape(-1)[0]), rising=True)
+                v[0, :, :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             if self.project is not None:
                 noisy = (noisy_action + v / self.steps).float()
                 offset, scale = real_units(torch.zeros_like(noisy))
