@@ -83,7 +83,7 @@ class EvoDepth(VLA):
     def padded(self, values):
         return np.pad(np.asarray(values, dtype=np.float32), (0, self.width - len(values)))
 
-    def predict_chunk(self, observation, *, clip=1.0):
+    def inputs(self, observation):
         import torch
 
         frames = [np.asarray(observation[key]) for key in ("image", "wrist_image")]
@@ -92,6 +92,42 @@ class EvoDepth(VLA):
         state = np.asarray(observation["state"], dtype=np.float32)
         low, high = self.state_min[: len(state)], self.state_max[: len(state)]
         state = self.padded(np.clip(2 * (state - low) / (high - low + 1e-8) - 1, -1, 1))
+        return images, state
+
+    def denoiser(self, observation):
+        import torch
+
+        images, state = self.inputs(observation)
+        model, head, device = self.model, self.model.action_head, self.torch_device
+        category = torch.zeros(1, dtype=torch.long, device=device)
+        with torch.no_grad(), torch.autocast(device, dtype=torch.bfloat16):
+            fused = model.get_vl_embeddings(images=images, image_mask=self.image_mask, prompt=observation["prompt"])
+            state = head.state_encoder(model.prepare_state(torch.tensor(state, device=device)[None]), category)
+            context = torch.cat([fused, state[:, None]], dim=1)
+        mask = self.action_mask.view(1, 1, -1).float()
+        steps = head.config.num_inference_timesteps
+        low = torch.as_tensor(self.action_min, device=device)
+        span = torch.as_tensor(self.action_max - self.action_min + 1e-8, device=device)
+
+        def run(noise):
+            action = noise
+            with torch.autocast(device, dtype=torch.bfloat16):
+                for step in range(steps):
+                    time = head.time_pos_enc(1000)[:, int(step / steps * 1000)]
+                    x = head.action_encoder(action.view(1, head.horizon, -1) * mask, category)
+                    for block in head.transformer_blocks:
+                        x = block(x, context, time)
+                    action = action + head.mlp_head(head.seq_pool_proj(head.norm_out(x).reshape(1, -1)), category) / steps
+            return ((action.float().view(-1, self.width) + 1) / 2 * span + low)[:, :7]
+
+        return run, torch.rand((1, head.config.action_dim), device=device) * 2 - 1
+
+    def predict_chunk(self, observation, *, clip=1.0):
+        import torch
+
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
+        images, state = self.inputs(observation)
         head = self.model.action_head
         encode, head_forward = head.action_encoder.forward, head.mlp_head.forward
         steps = head.config.num_inference_timesteps

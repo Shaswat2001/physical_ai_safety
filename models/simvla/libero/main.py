@@ -50,9 +50,30 @@ class SimVLA(VLA):
         self.steps = steps
         print(f"simvla: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
 
+    def denoiser(self, observation):
+        import torch
+
+        inputs = self.processor(images=[[observation["image"], observation["wrist_image"]]], language_instruction=[observation["prompt"]])
+        model, space, device = self.model, self.model.action_space, self.torch_device
+        with torch.no_grad():
+            features = model.forward_vlm_efficient(inputs["image_input"].to(device), inputs["image_mask"].to(device), inputs["input_ids"].to(device))["vlm_features"]
+        proprio = space.normalize_state(torch.tensor(np.asarray(observation["state"])[None], dtype=torch.float32, device=device))
+        dt = -1.0 / self.steps
+
+        def run(noise):
+            x_t = noise
+            for step in range(self.steps):
+                t = torch.full((1,), 1.0 + step * dt, device=device)
+                x_t = x_t + dt * model.transformer(vlm_features=features, action_with_noise=x_t, proprio=proprio, t=t)
+            return space.postprocess(x_t)[0]
+
+        return run, torch.randn((1, model.num_actions, space.dim_action), device=device)
+
     def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
         inputs = self.processor(images=[[observation["image"], observation["wrist_image"]]], language_instruction=[observation["prompt"]])
         space, transformer = self.model.action_space, self.model.transformer
         denoise = transformer.forward

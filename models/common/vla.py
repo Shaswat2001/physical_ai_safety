@@ -57,7 +57,7 @@ def unnormalize(actions, stats):
     return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
 
 class VLA(Model):
-    guide = project = correct = None
+    guide = project = correct = rectify = None
     steerable = False
 
     def predict(self, observation):

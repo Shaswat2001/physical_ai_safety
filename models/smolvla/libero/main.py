@@ -83,6 +83,18 @@ class SmolVLA(VLA):
             x = x + dt * self.policy.model.denoise_step(prefix_pad_masks=context[1], past_key_values=context[2], x_t=x, timestep=timestep)
         return x
 
+    def denoiser(self, observation):
+        import torch
+
+        config = self.policy.config
+        with torch.no_grad():
+            context = self.context(observation)
+
+        def run(noise):
+            return self.postprocess(self.flow(context, noise)[..., : config.action_feature.shape[0]])[0]
+
+        return run, self.policy.model.sample_noise((1, config.chunk_size, config.max_action_dim), config.device)
+
     def units(self, chunk):
         import torch
 
@@ -97,6 +109,9 @@ class SmolVLA(VLA):
     def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
+        if self.rectify is not None:
+            self.chunk = self.rectify(*self.denoiser(observation))
+            return self.chunk
         latent = None if self.initialize is None else self.initialize(observation)
         noise = None if latent is None else torch.as_tensor(latent, dtype=torch.float32, device=self.policy.config.device)[None]
         batch = self.batch(observation)

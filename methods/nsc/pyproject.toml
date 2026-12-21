@@ -1,0 +1,22 @@
+[project]
+name = "nsc-method"
+version = "0.0.0"
+requires-python = "~=3.11.0"
+dependencies = [
+  "rlmesh[numpy]==0.2.0a3",
+  "transformers==4.57.6",
+  "torch==2.10.0",
+  "lerobot[smolvla]==0.4.4",
+  "pillow",
+  "scipy>=1.17.1",
+  "harness",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+harness = { path = "../..", editable = true }

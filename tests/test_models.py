@@ -296,3 +296,9 @@ def test_predict_chunk_takes_no_second_positional_so_rlmesh_horizon_never_lands_
     root = Path(__file__).resolve().parents[1] / "models"
     defs = [node for path in root.rglob("*.py") if ".venv" not in path.parts for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.FunctionDef) and node.name == "predict_chunk"]
     assert len(defs) > 10 and all(len(node.args.args) == 2 for node in defs)
+
+
+def test_every_model_with_a_denoiser_hands_it_to_rectify_before_sampling():
+    root = Path(__file__).resolve().parents[1] / "models"
+    hooked = [path.read_text() for path in root.rglob("*.py") if ".venv" not in path.parts and "def denoiser(self, observation" in path.read_text()]
+    assert len(hooked) > 10 and all("if self.rectify is not None:" in text and "self.rectify(*self.denoiser(observation))" in text for text in hooked)

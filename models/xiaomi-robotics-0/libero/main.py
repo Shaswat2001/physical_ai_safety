@@ -46,7 +46,7 @@ class XiaomiRobotics0(VLA):
         self.rng = np.random.default_rng()
         print(f"xiaomi-robotics-0: loaded {checkpoint}@{revision[:7]} on {device}")
 
-    def predict_chunk(self, observation, *, clip=1.0):
+    def inputs(self, observation):
         import torch
 
         device, dtype = self.model.device, self.model.dtype
@@ -56,6 +56,39 @@ class XiaomiRobotics0(VLA):
         ).to(device)
         state = torch.from_numpy(np.asarray(observation["state"])).to(device, dtype).view(1, 1, -1)
         mask = self.processor.get_action_mask(self.robot_type).to(device, dtype)
+        return inputs, state, mask
+
+    def denoiser(self, observation):
+        import torch
+
+        inputs, state, mask = self.inputs(observation)
+        model, denoise, seen = self.model, self.model.dit_forward, {}
+
+        def capture(noisy_action, t, **kwargs):
+            seen.update(kwargs)
+            return torch.zeros_like(noisy_action)
+
+        model.dit_forward = capture
+        try:
+            model(**inputs, state=state, action_mask=mask, seed=0, num_steps=1)
+        finally:
+            model.dit_forward = denoise
+
+        def run(noise):
+            x = noise.to(model.dtype)
+            for step in range(self.steps):
+                t = torch.full((1, 1, 1), step / self.steps, device=x.device, dtype=x.dtype)
+                x = x + denoise(noisy_action=x, t=t, **seen) / self.steps
+            return self.processor.decode_action(x, robot_type=self.robot_type)[0, :, :7]
+
+        return run, torch.randn(mask.shape, device=model.device)
+
+    def predict_chunk(self, observation, *, clip=1.0):
+        import torch
+
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
+        inputs, state, mask = self.inputs(observation)
         model, denoise = self.model, self.model.dit_forward
 
         def real_units(x):

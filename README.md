@@ -24,6 +24,7 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
 | `methods/omniguide` | OmniGuide ([2603.10052](https://arxiv.org/abs/2603.10052)): energy guidance inside the policy's denoising loop. Scene point cloud from RGB-D minus the robot and the task objects (sim masks, or CLIPSeg), occupancy grid + signed distance field, repulsive energy on the end-effector trajectory, VLM-pointed (Qwen2.5-VL) attractive target with gripper orientation term, applied through SmolVLA's guided denoising hook. |
+| `methods/nsc` | Noise-Space Safety Corrector ([2612.03665](https://arxiv.org/abs/2612.03665)): ellipsoid barrier on the gripper and wrist path predicted from the chunk, ground-truth SafeLIBERO obstacle ellipsoids, CBF-QP steps on the initial noise through the differentiable denoising flow, Armijo line search, stop action when no safe chunk is found. |
 | `methods/sgfm` | Safety-guided flow matching ([2607.01378](https://arxiv.org/abs/2607.01378)): after every Euler step, the noisy chunk's end-effector path (ellipsoid vs sphere obstacles from SafeLIBERO ground truth) is projected onto a trajectory-level discrete CBF by min-norm SLSQP. Every LIBERO flow model has the `project` hook. |
 | `methods/corgi` | CoRGI ([2612.06850](https://arxiv.org/abs/2612.06850)): Adaptive Collision Guidance on SmolVLA plus Tail-to-Latent Initialization; build the TLI cache and adapter with `python tli.py cache cache.pt` then `python tli.py train cache.pt tli.pt` (LIBERO demos from `HuggingFaceVLA/libero`), and run with `python corgi.py --tli tli.pt`. |
 | `methods/latent_safety` | Latent Safety Filters ([2502.00935](https://arxiv.org/abs/2502.00935)): DINO-WM world model, latent failure classifier, HJ reachability value + safety policy via DDPG, least-restrictive filter. |
@@ -101,6 +102,23 @@ Other LIBERO flow models (simvla, evo1, evo-depth, being-h05, xiaomi-robotics-0,
 ```sh
 uv run --no-sync --with scipy --directory models/simvla python ../../methods/sgfm/sgfm.py --model simvla --tasks 0 --levels II
 ```
+
+**NSC** samples a chunk, and when its predicted gripper or wrist path comes within `--margin` of an obstacle ellipsoid it moves the initial noise along the barrier gradient (at most `--budget` updates) and denoises again; if nothing passes it holds still with the gripper unchanged. The grasped object and links 0 to 6 are not covered, as in the paper. Every LIBERO flow model has the `rectify` hook, called with `denoiser(observation)`: the denoiser as a differentiable function of the initial noise, plus a fresh noise sample (smolvla, simvla, evo1, evo-depth, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, being-h05, abot, rldx). Other models run the same way as OmniGuide:
+
+```sh
+uv run --directory methods/nsc python -m nsc --tasks 0 --level II --episodes 1 --video
+uv run --no-sync --with scipy --directory models/simvla python ../../methods/nsc/nsc.py --model simvla --tasks 0 --level II
+```
+
+Where NSC differs from the paper (δ 0.01, K 10, Armijo σ 0.5 from η 1 halving, softmin sharpness 200, or 240 on gr00t-n1.7 via `--sharpness`, follow it):
+
+- Positions integrate the chunk with a gain of 0.013 m per unit action on each axis, the LIBERO controller gain measured in this repo, not the paper's c = 0.05 (App. B, Eq. 25).
+- The ellipsoid signed distance uses 100 support-function ascent steps, not 200.
+- Safety is checked over the whole predicted chunk (50 steps on SmolVLA, 10 executed), not the paper's T/T_exec ratios (10/5 on π0.5); `--horizon` shortens it.
+- evo1 and evo-depth start from their native uniform noise on [−1, 1] rather than the Gaussian prior of Eq. 7, and the unconstrained noise updates can leave that range.
+- The Armijo search tries 5 step sizes (1 down to 1/16); the paper does not give the count.
+- The paper does not define the stop action: here it is zero motion holding the last executed gripper command (the rejected chunk's first one before anything has executed).
+- Obstacle ellipsoids enclose each obstacle's bounding box in its body frame (box half-extents × √3).
 
 **Latent safety filter** learns the failure set and its backward reachable set in the latent space of a world model, then overrides the policy when the value of the imagined next latent drops below `epsilon`. Training is three steps on episode folders of `agentview_image.npy`, `robot0_eye_in_hand_image.npy`, `state.npy`, `action.npy` (and `failure.npy` for the classifier):
 

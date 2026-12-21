@@ -25,6 +25,41 @@ class ABotLibero(ABot):
     ):
         super().load(checkpoint, revision, weights, vggt=vggt, vggt_revision=vggt_revision)
 
+    def example(self, observation):
+        return {"image": [np.asarray(observation["image"]), np.asarray(observation["wrist_image"])], "lang": observation["prompt"]}
+
+    def denoiser(self, observation, width=7):
+        from unittest import mock
+
+        import torch
+
+        model, head, seen = self.model, self.model.action_model, []
+        predict, shape = head.predict_action, (1, head.config.action_horizon, head.config.action_dim)
+
+        def capture(*args):
+            seen.extend(args)
+            return torch.zeros(shape)
+
+        head.predict_action = capture
+        try:
+            with torch.no_grad():
+                type(model).predict_action.__wrapped__(model, examples=[self.example(observation)])
+        finally:
+            head.predict_action = predict
+        zero = np.zeros((shape[1], width), dtype=np.float32)
+        offset = self.unnormalize(zero)
+        scale = torch.as_tensor(self.unnormalize(zero + 1) - offset, device=seen[0].device)
+        offset = torch.as_tensor(offset, device=seen[0].device)
+        sample = type(head).predict_action.__wrapped__
+
+        def run(noise):
+            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(seen[0].dtype)), torch.autocast("cuda", dtype=torch.float32):
+                x = sample(head, *seen)
+            return x[0, :, -width:].float().clamp(-1, 1) * scale + offset
+
+        return run, torch.randn(shape, device=seen[0].device)
+
     def predict_chunk(self, observation, *, clip=1.0):
-        example = {"image": [np.asarray(observation["image"]), np.asarray(observation["wrist_image"])], "lang": observation["prompt"]}
-        return self.unnormalize(self.normalized(example, clip)[:, -7:])
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
+        return self.unnormalize(self.normalized(self.example(observation), clip)[:, -7:])

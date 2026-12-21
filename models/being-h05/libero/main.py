@@ -50,17 +50,52 @@ class BeingH05(VLA):
         self.action_keys = action_keys
         print(f"being-h05: loaded {checkpoint}@{revision[:7]} on {self.policy.device}")
 
+    def post(self, unified):
+        policy = self.policy
+        action = policy._modality_transform.unapply({key: unified[None, :, slice(*policy.unified_mapping[key])] for key in self.action_keys})
+        return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
+
+    def denoiser(self, observation):
+        from unittest import mock
+
+        import torch
+
+        policy, model, seen = self.policy, self.policy.model, {}
+        get, shape = model.get_action, (policy.action_chunk_length, model.unified_action_dim)
+
+        def capture(**kwargs):
+            seen.update(kwargs)
+            return {"action_pred": torch.zeros(shape)}
+
+        model.get_action = capture
+        try:
+            policy.get_action(dict(observation))
+        finally:
+            model.get_action = get
+        columns = [column for key in self.action_keys for column in range(*policy.unified_mapping[key])]
+        zero = torch.zeros(shape)
+        offset = self.post(zero)
+        scale = torch.as_tensor(self.post(zero + 1) - offset, device=policy.device)
+        offset = torch.as_tensor(offset, device=policy.device)
+        sample, dtype = type(model).get_action.__wrapped__, next(model.parameters()).dtype
+
+        def run(noise):
+            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(dtype)):
+                x = sample(model, **seen)["action_pred"]
+            return x.reshape(shape)[:, columns].float() * scale + offset
+
+        return run, torch.randn((1, *shape), device=policy.device)
+
     def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
         policy, model = self.policy, self.policy.model
         encode, decode = model.action_encoder.forward, model.action_decoder.forward
         columns = [column for key in self.action_keys for column in range(*policy.unified_mapping[key])]
         seen = []
-
-        def post(unified):
-            action = policy._modality_transform.unapply({key: unified[None, :, slice(*policy.unified_mapping[key])] for key in self.action_keys})
-            return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
+        post = self.post
 
         def encoded(actions, timesteps):
             seen[:] = [actions, timesteps]
