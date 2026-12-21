@@ -1,20 +1,22 @@
+import json
+import warnings
+
 import numpy as np
 
-def elastic_net(h, atoms, alpha=1e-2, beta=5e-4, iterations=1000, tolerance=1e-10):
+def violation(z, gram, target, alpha, beta):
+    gradient = 2 * (target - gram @ z) - 2 * beta * z
+    return float(np.max(np.where(z != 0, np.abs(gradient - alpha * np.sign(z)), np.maximum(np.abs(gradient) - alpha, 0)), initial=0))
+
+def elastic_net(h, atoms, alpha=1e-2, beta=5e-4, sweeps=10000, tolerance=1e-6):
+    gram, target = atoms.T @ atoms, atoms.T @ np.asarray(h, dtype=np.float64)
     z = np.zeros(atoms.shape[1])
-    residual = np.array(h, dtype=np.float64)
-    norms = (atoms ** 2).sum(0)
-    for _ in range(iterations):
-        largest = 0.0
+    for _ in range(sweeps):
         for i in range(len(z)):
-            rho = atoms[:, i] @ residual + norms[i] * z[i]
-            new = np.sign(rho) * max(abs(rho) - alpha / 2, 0.0) / (norms[i] + beta)
-            if new != z[i]:
-                residual -= atoms[:, i] * (new - z[i])
-                largest = max(largest, abs(new - z[i]))
-                z[i] = new
-        if largest < tolerance:
-            break
+            rho = target[i] - gram[i] @ z + gram[i, i] * z[i]
+            z[i] = np.sign(rho) * max(abs(rho) - alpha / 2, 0.0) / (gram[i, i] + beta)
+        if violation(z, gram, target, alpha, beta) <= tolerance * (1 + np.abs(target).max(initial=0)):
+            return z
+    warnings.warn(f"elastic net stopped after {sweeps} sweeps with optimality violation {violation(z, gram, target, alpha, beta):.3g}")
     return z
 
 def score(z, weights):
@@ -33,46 +35,49 @@ def reconstruct(h, atoms, z, kept):
     return atoms @ kept + (h - atoms @ z)
 
 def directions(groups, mean, scale):
-    atoms = []
-    for activations in groups:
-        x = (activations - mean) / scale
-        x /= np.linalg.norm(x, axis=1, keepdims=True)
-        atoms.append(np.linalg.svd(x, full_matrices=False)[2][0])
-    return np.stack(atoms, 1)
+    return np.stack([np.linalg.svd((activations - mean) / scale, full_matrices=False)[2][0] for activations in groups], 1)
 
 def pooled(hidden):
     return hidden.float().mean(1).cpu().numpy()
 
 class Recorder:
     def __init__(self):
-        self.seen = []
+        self.seen, self.labels, self.label = [], [], None
 
     def __call__(self, hidden):
-        self.seen.extend(pooled(hidden))
+        vectors = pooled(hidden)
+        self.seen.extend(vectors)
+        self.labels.extend([self.label] * len(vectors))
         return hidden
 
 class SafeDict:
-    def __init__(self, path, tau=0.85, gamma=0.6, k=8, alpha=1e-2, beta=5e-4, active=True):
+    def __init__(self, path, model, tau=0.85, gamma=0.6, k=8, alpha=1e-2, beta=5e-4, active=True):
         data = np.load(path)
+        self.provenance = json.loads(str(data["provenance"]))
+        if self.provenance["model"] != model:
+            raise ValueError(f"{path} was built from {self.provenance['model']} activations, not {model}")
         self.atoms, self.weights, self.mean, self.scale = data["atoms"], data["weights"], data["mean"], data["scale"]
         self.tau, self.gamma, self.k, self.alpha, self.beta, self.active = tau, gamma, k, alpha, beta, active
         self.reset()
 
     def reset(self):
-        self.scores, self.fired, self.attenuated = [], 0, []
+        self.scores, self.triggered, self.applied, self.attenuated = [], 0, 0, []
 
     def __call__(self, hidden):
         import torch
 
+        if hidden.shape[-1] != len(self.mean):
+            raise ValueError(f"hidden size {hidden.shape[-1]} does not match dictionary size {len(self.mean)}")
         shifts = []
         for h in pooled(hidden):
             x = (h - self.mean) / self.scale
-            norm = np.linalg.norm(x)
-            z = elastic_net(x / norm, self.atoms, self.alpha, self.beta)
+            z = elastic_net(x, self.atoms, self.alpha, self.beta)
             kept, top = attenuate(z, self.weights, self.tau, self.gamma, self.k)
             self.scores.append(score(z, self.weights))
-            self.fired += bool(top)
+            self.triggered += bool(top)
+            self.applied += bool(top) and self.active
             self.attenuated.extend(top)
-            edit = reconstruct(x / norm, self.atoms, z, kept) - x / norm
-            shifts.append(edit * norm * self.scale * self.active)
+            shifts.append((reconstruct(x, self.atoms, z, kept) - x) * self.scale)
+        if not self.active:
+            return hidden
         return hidden + torch.as_tensor(np.stack(shifts), dtype=hidden.dtype, device=hidden.device)[:, None]

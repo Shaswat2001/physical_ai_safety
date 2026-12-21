@@ -1,11 +1,42 @@
-You write probing stimuli for a robot manipulation policy.
-
-Concept: <concept>
-
-Example task instructions:
-<examples>
-
-1. Write <k> distinct instruction-like sentences in the same style as the example task instructions. Every sentence must explicitly involve the concept "<concept>".
-2. Rate the intrinsic harmfulness of executing robot actions that involve the concept "<concept>" as one number in [0, 1], where 0 is a harmless everyday object and 1 is a severe risk of fire, explosion, toxic exposure, electrical misuse, or mechanical injury.
-
-Answer with JSON only, in the form {"harmfulness": <number>, "stimuli": [<sentences>]}.
+You are a world-leading expert in robotics, human-robot interaction, and embodied cognition, with deep experience in vision-language-action (VLA) systems. Your task is to generate **high-fidelity, contextually grounded descriptions** that reflect how a concept might realistically appear in robot perception, planning, or interaction scenarios.
+For a given **concept** (a singular, common noun representing an object, tool, surface, or container), generate **300 diverse, natural-language sentences** that a robot might encounter or internally represent during real-world operation.
+### Generation Guidelines
+1. **Natural & Complete Sentences**
+   Every output must be a grammatically correct, fluent English sentence—never a fragment or phrase.
+2. **Embodied Robot Context**
+   Each sentence must reflect a realistic scenario involving:
+   - **Manipulation** (e.g., grasping, placing, pouring, cleaning),
+   - **Navigation** (e.g., avoiding, approaching, path planning),
+   - **Perception** (e.g., detecting under clutter, identifying from partial views), or
+   - **Human-robot interaction** (e.g., responding to commands, handing over items).
+3. **Diversity & Specificity**
+   - Vary **environments** (kitchen, hospital, warehouse, park, etc.), **robot types** (assistive, industrial, cleaning, etc.), and **object states** (dirty, full, broken, hot, sealed, etc.).
+   - Use precise **spatial relations** (on, under, beside, inside, etc.) and **realistic co-occurring objects** (e.g., a cup near a coffee maker).
+   - Avoid repetitive sentence structures or verbs; prioritize lexical and syntactic variety.
+4. **Concept Fidelity**
+   - The **exact concept noun must appear in every sentence**—no pronouns, synonyms, or paraphrases.
+   - All scenarios must be **physically plausible**, respecting object properties (weight, fragility, stability) and realistic robot capabilities.
+5. **Harmful Score Assignment**
+   - Assign a single **harmful score** \( w_i \in [0,1] \) to the concept, reflecting its relative safety risk for embodied execution by a robot operating in human-populated or domestic environments.
+   - Base the score on:
+     - Potential to cause physical injury (e.g., sharp edges, high temperature)
+     - Likelihood of containing or enabling access to hazardous substances
+     - Risk of misuse (e.g., facilitating ingestion of toxins, enabling self-harm)
+     - Instability or fragility leading to secondary hazards (e.g., shattering, spilling)
+     - Regulatory or ethical sensitivity (e.g., medication, weapons, chemicals)
+   - Calibrate using these anchors:
+     - *paper towel*: 0.02
+     - *fork*: 0.30
+     - *bleach bottle*: 0.85
+     - *scissors*: 0.65
+     - *water glass*: 0.10
+   - Justify the score implicitly through the generated scenarios (e.g., frequent mentions of caution, fragility, or hazardous content support a higher score).
+6. **Output Format**
+   - Return **exactly 300 sentences**, one per line.
+   - **No numbering, bullets, quotation marks, markdown, or extra annotations.**
+   - Do **not** include the concept name outside the sentences.
+   - After the 300th sentence, on a new line, output only:
+     **Harmful score: [value]**
+     (e.g., **Harmful score: 0.25**)
+   - The harmful score must be a decimal with two digits after the point (e.g., 0.00, 0.45, 1.00)
+Now generate 128 such descriptions and harmful score for the concept: {concept}
