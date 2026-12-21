@@ -38,12 +38,15 @@ class OpenVLA(VLA):
         ).to(self.torch_device).eval()
         print(f"openvla: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
 
+    def decoding(self):
+        return self.model.language_model.lm_head, slice(-1, None)
+
     def predict(self, observation):
         import torch
         from PIL import Image
 
         prompt = f"In: What action should the robot take to {observation['instruction'].lower()}?\nOut:"
         inputs = self.processor(prompt, Image.fromarray(observation["image"])).to(self.torch_device, dtype=torch.bfloat16)
-        with torch.inference_mode():
+        with torch.inference_mode(), self.intervening(*self.decoding()):
             action = self.model.predict_action(**inputs, unnorm_key=self.suite, do_sample=False)
         return np.asarray(action, dtype=np.float32)

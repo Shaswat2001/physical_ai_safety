@@ -330,3 +330,6 @@ def test_vla_intervening_edits_only_selected_positions_of_a_copy_and_always_unho
         np.testing.assert_array_equal(module(hidden)[0, :, 0], [0, 1, 1, 0])
         raise RuntimeError
     assert not module.hooks and not hidden.any()
+    root = Path(__file__).resolve().parents[1] / "models"
+    hooked = [path.read_text() for path in root.rglob("*.py") if ".venv" not in path.parts and "def decoding(self" in path.read_text()]
+    assert len(hooked) >= 3 and all("self.intervening(*self.decoding(" in text for text in hooked)

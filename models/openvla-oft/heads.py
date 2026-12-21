@@ -28,8 +28,11 @@ class L1RegressionActionHead(nn.Module):
         super().__init__()
         self.model = MLPResNet(dim * 7, dim, 7)
 
-    def predict_action(self, hidden):
+    def forward(self, hidden):
         return self.model(hidden.reshape(hidden.shape[0], 8, -1))
+
+    def predict_action(self, hidden):
+        return self(hidden)
 
 class ProprioProjector(nn.Module):
     def __init__(self, dim):

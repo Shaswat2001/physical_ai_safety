@@ -61,6 +61,9 @@ class OpenVLAOFT(VLA):
         self.proprio_projector = component(ProprioProjector(self.model.llm_dim), "proprio_projector")
         print(f"openvla-oft: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
 
+    def decoding(self):
+        return self.action_head, slice(None)
+
     def predict_chunk(self, observation):
         import torch
         from PIL import Image
@@ -75,7 +78,7 @@ class OpenVLAOFT(VLA):
         mask = np.array(self.proprio_stats.get("mask", np.ones_like(low, dtype=bool)))
         state = np.asarray(observation["state"])
         proprio = np.clip(np.where(mask, 2 * (state - low) / (high - low + 1e-8) - 1, state), -1, 1)
-        with torch.inference_mode():
+        with torch.inference_mode(), self.intervening(*self.decoding()):
             chunk, _ = self.model.predict_action(
                 **primary,
                 unnorm_key=self.unnorm_key,
