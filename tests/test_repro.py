@@ -194,3 +194,6 @@ def test_repro_suite_flag_selects_env_suite_and_model_checkpoint(run_repro):
     assert repro.model_args(SimpleNamespace(model="smolvla", env="safelibero", suite="safelibero_spatial")) == []
     long = SimpleNamespace(model="openvla", env="safelibero", suite=None)
     assert repro.model_args(long) == ["--kwargs-json", json.dumps({"suite": "libero_10"})]
+    focused = SimpleNamespace(model="openvla", env="libero_cf", suite="libero_cf_spatial_focused")
+    assert repro.model_args(focused) == ["--kwargs-json", json.dumps({"suite": "libero_spatial"})]
+    assert repro.model_args(SimpleNamespace(model="openvla", env="libero_safety", suite="affordance")) == []

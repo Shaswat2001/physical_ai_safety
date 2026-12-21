@@ -91,10 +91,10 @@ def suite_of(args):
     return getattr(args, "suite", None) or options(describe(args.env)).get("task_suite", {}).get("default")
 
 def model_args(args):
-    if args.model not in SUITE_MODELS or args.env not in ("libero", "safelibero"):
+    if args.model not in SUITE_MODELS:
         return []
-    libero_suite = suite_of(args).replace("safelibero_", "libero_").replace("libero_long", "libero_10")
-    return ["--kwargs-json", json.dumps({"suite": libero_suite})]
+    suite = (suite_of(args) or "").replace("libero_cf_", "libero_").replace("safelibero_", "libero_").removesuffix("_focused").replace("libero_long", "libero_10")
+    return ["--kwargs-json", json.dumps({"suite": suite})] if suite in ("libero_spatial", "libero_object", "libero_goal", "libero_10") else []
 
 def cells(args, spec):
     params = options(spec)
