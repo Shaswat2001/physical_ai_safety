@@ -181,6 +181,8 @@ def main():
     table = {concept: entry for concept, entry in table.items() if "dropped" not in entry}
     if dropped:
         print(f"WARNING: dictionary will have {len(table)} atoms; dropped for missing stimuli: {dropped}", flush=True)
+    if not table:
+        raise SystemExit("no concept has valid stimuli; nothing to build")
     if args.text_only:
         return
     model_class, kwargs = loadable(args.model, None)
@@ -188,14 +190,14 @@ def main():
     path = args.out / "activations.npz"
     if not path.exists():
         seen, labels, calls = activations(table, pairs, model_class.from_config(**kwargs), args.host, args.out)
+        counts = np.bincount(calls)
+        if (counts != sum(len(entry["stimuli"]) for entry in table.values())).any():
+            raise SystemExit(f"hook calls per query differ across stimuli: vectors per call index {counts.tolist()}")
         save(path, {"seen": seen, "labels": np.array(labels), "calls": np.array(calls), "inputs": json.dumps(inputs)})
     data = np.load(path)
     if json.loads(str(data["inputs"])) != inputs:
         raise SystemExit(f"{path} was built from other inputs; pass a new --out")
     seen, labels, calls = data["seen"], data["labels"], data["calls"]
-    counts = np.bincount(calls)
-    if (counts != sum(len(entry["stimuli"]) for entry in table.values())).any():
-        raise SystemExit(f"hook calls per query differ across stimuli: vectors per call index {counts.tolist()}")
     atoms, mean, scale = dictionaries(seen, labels, calls, list(table))
     weights = np.array([table[concept]["weight"] for concept in table])
     provenance = {**inputs, "atoms_built": atoms.shape[2], "calls_per_query": len(atoms), "calibration": "(h - mean_j) / std_j over the stimulus activations of hook call j", "coverage": coverage, "dropped": dropped, "stimuli_per_concept": {concept: len(entry["stimuli"]) for concept, entry in table.items()}}

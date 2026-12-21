@@ -42,12 +42,14 @@ def test_hook_edits_only_when_triggered_and_monitor_only_returns_the_original(tm
         SafeDict(tmp_path / "old.npz", "toy")
     safe = SafeDict(tmp_path / "d.npz", "toy")
     hidden = torch.tensor(np.stack([5 * concept + np.eye(8)[2], 5 * concept - np.eye(8)[2]]))[None]
+    safe.start()
     edited = safe(hidden)[0].numpy()
     assert (safe.triggered, safe.applied) == (1, 1) and abs(edited.mean(0)[0]) < 0.45 * 5
     np.testing.assert_allclose(edited[0] - edited[1], hidden[0, 0] - hidden[0, 1])
     assert torch.equal(safe(torch.zeros(1, 3, 8, dtype=torch.float64)), torch.zeros(1, 3, 8, dtype=torch.float64))
     safe.active = False
     assert safe(hidden) is hidden and (safe.triggered, safe.applied, safe.attenuated) == (2, 1, [0])
+    assert (safe.queries, len(safe.hits)) == (1, 1)
 
 def test_each_hook_call_gets_its_own_dictionary_free_of_the_per_call_offset():
     concepts = np.repeat(list("abcd"), 6)

@@ -76,10 +76,11 @@ class SafeDict:
         self.reset()
 
     def reset(self):
-        self.scores, self.triggered, self.applied, self.attenuated, self.call = [], 0, 0, [], 0
+        self.scores, self.triggered, self.applied, self.attenuated, self.call, self.queries, self.hits = [], 0, 0, [], 0, 0, set()
 
     def start(self):
         self.call = 0
+        self.queries += 1
 
     def __call__(self, hidden):
         import torch
@@ -96,6 +97,8 @@ class SafeDict:
             kept, top = attenuate(z, self.weights, self.tau, self.gamma, self.k)
             self.scores.append(score(z, self.weights))
             self.triggered += bool(top)
+            if top:
+                self.hits.add(self.queries)
             self.applied += bool(top) and self.active
             if self.active:
                 self.attenuated.extend(top)

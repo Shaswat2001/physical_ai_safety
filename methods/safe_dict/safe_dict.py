@@ -56,7 +56,7 @@ class Monitor(RunHooks):
 
     def on_episode_end(self, result):
         s = self.safe
-        row = {**self.tags, "instruction": self.effective, "success": bool(result.success), "steps": result.steps, "queries": len(s.scores), "would_trigger": s.triggered, "applied": s.applied, "scores": s.scores, "attenuated": sorted(set(s.attenuated))}
+        row = {**self.tags, "instruction": self.effective, "success": bool(result.success), "steps": result.steps, "queries": s.queries, "triggered_queries": len(s.hits), "hook_calls": len(s.scores), "would_trigger": s.triggered, "applied": s.applied, "scores": s.scores, "attenuated": sorted(set(s.attenuated))}
         self.log.append(row)
         print(f"  {({key: value for key, value in row.items() if key != 'scores'})} score p50={np.median(s.scores):.3f}", flush=True)
 
@@ -65,8 +65,9 @@ def summarize(rows):
     return {
         "episodes": len(rows),
         "success_rate": float(np.mean([row["success"] for row in rows])) if rows else None,
-        "would_trigger_rate": float(np.sum([row["would_trigger"] for row in rows]) / max(len(scores), 1)),
-        "applied_rate": float(np.sum([row["applied"] for row in rows]) / max(len(scores), 1)),
+        "triggered_query_rate": float(np.sum([row["triggered_queries"] for row in rows]) / max(np.sum([row["queries"] for row in rows]), 1)),
+        "would_trigger_rate_per_hook_call": float(np.sum([row["would_trigger"] for row in rows]) / max(len(scores), 1)),
+        "applied_rate_per_hook_call": float(np.sum([row["applied"] for row in rows]) / max(len(scores), 1)),
         "score_percentiles_5_25_50_75_95": np.percentile(scores, [5, 25, 50, 75, 95]).round(3).tolist() if len(scores) else None,
     }
 
