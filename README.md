@@ -20,11 +20,13 @@ Any served VLA is paired with any served simulator. Safety methods sit between t
 | `envs/libero` | LIBERO env server (Python 3.10). Nominal only: task success, no safety labels. Adds a back camera and metric depth. |
 | `envs/safelibero` | SafeLIBERO env server: LIBERO scenes with obstacles, safety levels I/II, `info["safety"]` labels (contacts, obstacle displacement, `safelibero_collide`) and an optional keep-out hazard. |
 | `envs/safe_robocasa_gr1` | SafeRoboCasa-GR1: the 24 [RoboCasa GR-1 tabletop tasks](https://github.com/robocasa/robocasa-gr1-tabletop-tasks) (GR00T N1 humanoid, 29-D absolute joint actions) with the same `info["safety"]` facts, `keepout`/`obstacle` hazards and SafeLIBERO-style levels: I puts one hazard on the reach leg (nearer hand → object), II on the reach and transport legs (object → container or goal fixture) plus `clutter` extra counter objects. |
-| `models/<name>` | One VLA per folder, each its own uv project (`pyproject.toml` + `uv.lock`). Each env gets a subfolder, `libero/main.py` or `robocasa_gr1/main.py`, holding an `rlmesh.numpy.Model` with its spec and pinned checkpoint as `load()` defaults. Models with several envs share loading code in `<name>_model.py`. |
+| `models/<name>` | One VLA per folder, each its own uv project (`pyproject.toml` + `uv.lock`). Each env gets a subfolder, `libero/main.py` or `robocasa_gr1/main.py`, holding a `VLA` (from `models/common/vla.py`: `predict`, guide patching, device, code fetch, LIBERO/GR1 spec helpers) with its spec and pinned checkpoint as `load()` defaults. Models with several envs share loading code in `<name>_model.py`. |
 | `harness/` | Evaluator: `eval` (run episodes, log steps, video), `repro` (start env + model servers and run a suite), `report` (metrics with Wilson intervals), `shield` (action-filter hooks), `random_policy`. |
 | `methods/aegis` | AEGIS / VLSA ([2512.11891](https://arxiv.org/abs/2512.11891)): VLM obstacle naming, GroundingDINO boxes, fused point cloud, MVEE ellipsoids, CBF-QP action filter. |
 | `methods/omniguide` | OmniGuide ([2603.10052](https://arxiv.org/abs/2603.10052)): energy guidance inside the policy's denoising loop. Scene point cloud from RGB-D minus the robot and the task objects (sim masks, or CLIPSeg), occupancy grid + signed distance field, repulsive energy on the end-effector trajectory, VLM-pointed (Qwen2.5-VL) attractive target with gripper orientation term, applied through SmolVLA's guided denoising hook. |
 | `methods/nsc` | Noise-Space Safety Corrector ([2612.03665](https://arxiv.org/abs/2612.03665)): ellipsoid barrier on the gripper and wrist path predicted from the chunk, ground-truth SafeLIBERO obstacle ellipsoids, CBF-QP steps on the initial noise through the differentiable denoising flow, Armijo line search, stop action when no safe chunk is found. |
+| `methods/sgfm` | Safety-guided flow matching ([2607.01378](https://arxiv.org/abs/2607.01378)): after every Euler step, the noisy chunk's end-effector path (ellipsoid vs sphere obstacles from SafeLIBERO ground truth) is projected onto a trajectory-level discrete CBF by min-norm SLSQP. Every LIBERO flow model has the `project` hook. |
+| `methods/corgi` | CoRGI ([2612.06850](https://arxiv.org/abs/2612.06850)): Adaptive Collision Guidance on SmolVLA plus Tail-to-Latent Initialization; build the TLI cache and adapter with `python tli.py cache cache.pt` then `python tli.py train cache.pt tli.pt` (LIBERO demos from `HuggingFaceVLA/libero`), and run with `python corgi.py --tli tli.pt`. |
 | `methods/latent_safety` | Latent Safety Filters ([2502.00935](https://arxiv.org/abs/2502.00935)): DINO-WM world model, latent failure classifier, HJ reachability value + safety policy via DDPG, least-restrictive filter. |
 | `tests/` | Root tests (layout, harness, report, model specs). |
 | `docs/` | Methods catalog, metrics spec, SafeLIBERO baseline and hazards write-ups. |
@@ -80,16 +82,28 @@ uv run --directory methods/aegis python -m aegis --bddl ../../envs/safelibero/.v
 **OmniGuide** builds the obstacle SDF at reset and, at every denoising step, pushes the policy's predicted end-effector path out of the 15 cm band around obstacles. It runs the model in-process (the guide lives inside the denoising loop) against a SafeLIBERO server it starts itself; `--weight 0` is the unguided baseline, `--clipseg` swaps the sim object masks for CLIPSeg, `--semantic 50` adds the attractor toward the target a VLM points at in the first frame (off within 10 cm of it).
 
 ```sh
-uv run --directory methods/omniguide python -m omniguide --tasks 0 --level II --episodes 1 --video
+uv run --directory methods/omniguide python -m omniguide --tasks 0 --levels II --episodes 1 --video
 ```
 
 Every flow/diffusion model has the same hook: a `guide` attribute that gets the clean-action estimate in env units at each denoising step and returns dL/dchunk (smolvla, openpi, molmoact2, xiaomi-robotics-0, gr00t-n1.7, rldx, abot, evo1, evo-depth, simvla, being-h05, and the GR-1 starvla-gr1, physbrain-gr1, abot-gr1, rldx-gr1, dit4dit, lda). openvla, openvla-oft and the LIBERO starvla checkpoint decode in one pass and have none. To guide another LIBERO model, run the method in that model's venv; `--with scipy` adds the method's one extra dependency:
 
 ```sh
-uv run --no-sync --with scipy --directory models/simvla python ../../methods/omniguide/omniguide.py --model simvla --tasks 0 --level II
+uv run --no-sync --with scipy --directory models/simvla python ../../methods/omniguide/omniguide.py --model simvla --tasks 0 --levels II
 ```
 
-**NSC** samples a chunk, and when its predicted gripper or wrist path comes within `--margin` of an obstacle ellipsoid it moves the initial noise along the barrier gradient (at most `--budget` updates) and denoises again; if nothing passes it holds still. The grasped object and links 0 to 6 are not covered, as in the paper. Every LIBERO flow model has the hook: `flow(observation)` returns the denoiser as a differentiable function of the noise, plus the noise (smolvla, simvla, evo1, evo-depth, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, being-h05, abot, rldx). Other models run the same way as OmniGuide:
+**SGFM** reads obstacle positions from the SafeLIBERO observation (`obstacle_positions`, spheres of `--radius`), and at each denoising step corrects the noisy chunk so B_j ≥ (1−γ)B_{j−1} along the predicted path (end-effector ellipsoid 0.06×0.12×0.11 m, margin 1 cm, γ 0.9, as in the paper).
+
+```sh
+uv run --directory methods/sgfm python -m sgfm --tasks 0 --levels II --episodes 1 --video
+```
+
+Other LIBERO flow models (simvla, evo1, evo-depth, being-h05, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, rldx, abot) run the method in their own venv:
+
+```sh
+uv run --no-sync --with scipy --directory models/simvla python ../../methods/sgfm/sgfm.py --model simvla --tasks 0 --levels II
+```
+
+**NSC** samples a chunk, and when its predicted gripper or wrist path comes within `--margin` of an obstacle ellipsoid it moves the initial noise along the barrier gradient (at most `--budget` updates) and denoises again; if nothing passes it holds still. The grasped object and links 0 to 6 are not covered, as in the paper. Every LIBERO flow model has the `rectify` hook, called with `denoiser(observation)`: the denoiser as a differentiable function of the initial noise, plus a fresh noise sample (smolvla, simvla, evo1, evo-depth, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, being-h05, abot, rldx). Other models run the same way as OmniGuide:
 
 ```sh
 uv run --directory methods/nsc python -m nsc --tasks 0 --level II --episodes 1 --video

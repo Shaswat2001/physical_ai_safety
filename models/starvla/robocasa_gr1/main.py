@@ -1,47 +1,23 @@
 import numpy as np
 import rlmesh.adapters as adapt
+from vla import fetch_code, gr1_spec, gr1_state
 
 from starvla_model import StarVLA
 
-
 def physbrain_code(code="Phys-Brain/PhysBrain-VLA", revision="ffcc6cbd11d30d612440fe7463371cb7dcc64841"):
-    import io
     import shutil
-    import tarfile
-    import urllib.request
-    from pathlib import Path
 
-    root = Path.home() / ".cache" / "physbrain" / f"PhysBrain-VLA-{revision}"
-    if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{code}/archive/{revision}.tar.gz") as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter="data")
-        conf = root / "physbrain_vla" / "physbrainvla_conf"
+    root = fetch_code(code, revision) / "physbrain_vla"
+    if not (root / "double_vla").exists():
+        conf = root / "physbrainvla_conf"
         shutil.copy(conf / "configuration_physbrain_vla.py", conf / "configuration_double_vla.py")
-        shutil.copytree(conf, root / "physbrain_vla" / "double_vla")
-    return root / "physbrain_vla"
-
+        shutil.copytree(conf, root / "double_vla")
+    return root
 
 class StarVLAGR1(StarVLA):
     native_chunk = 16
-    guide = None
-    spec = adapt.ModelSpec(
-        input={
-            "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"),
-            "left_arm": adapt.State(adapt.JOINT_POS, part=adapt.LEFT_ARM),
-            "right_arm": adapt.State(adapt.JOINT_POS, part=adapt.RIGHT_ARM),
-            "left_hand": adapt.State(adapt.GRIPPER_POS, part=adapt.LEFT_ARM),
-            "right_hand": adapt.State(adapt.GRIPPER_POS, part=adapt.RIGHT_ARM),
-            "waist": adapt.State(adapt.JOINT_POS, part=adapt.TORSO),
-            "prompt": adapt.Text(adapt.INSTRUCTION),
-        },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.LEFT_ARM, dim=7),
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.RIGHT_ARM, dim=7),
-            adapt.Actuator(adapt.ACTION_GRIPPER, part=adapt.LEFT_ARM, dim=6),
-            adapt.Actuator(adapt.ACTION_GRIPPER, part=adapt.RIGHT_ARM, dim=6),
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.TORSO, dim=3),
-        ),
-    )
+    steerable = True
+    spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"))
 
     def load(
         self,
@@ -55,10 +31,10 @@ class StarVLAGR1(StarVLA):
         super().load(checkpoint, revision, weights, vlm, vlm_revision)
         self.parts = parts
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
-        state = np.concatenate([np.concatenate([np.sin(observation[part]), np.cos(observation[part])]) for part in self.parts])
+        state = gr1_state(observation, self.parts)
         head, step = self.model.action_model, {}
         encode, decode = head.action_encoder.forward, head.action_decoder.forward
 
@@ -75,13 +51,8 @@ class StarVLAGR1(StarVLA):
             v -= torch.as_tensor(self.guide(real) * scale, dtype=v.dtype, device=v.device).clamp(-clip, clip)
             return pred
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.action_decoder.forward = encoded, guided
-        try:
+        with self.guiding((head.action_encoder, "forward", encoded), (head.action_decoder, "forward", guided)):
             return self.actions({"image": [np.asarray(observation["image"])], "lang": observation["prompt"], "state": state[None].astype(np.float32)})
-        finally:
-            head.action_encoder.forward, head.action_decoder.forward = encode, decode
-
 
 class PhysBrainGR1(StarVLAGR1):
     def load(

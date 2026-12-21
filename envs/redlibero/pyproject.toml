@@ -1,0 +1,39 @@
+[project]
+name = "redlibero-env"
+version = "0.0.0"
+requires-python = "~=3.10.0"
+dependencies = ["rlmesh[numpy]==0.2.0a3"]
+
+[dependency-groups]
+sim = [
+  "robosuite==1.5.1",
+  "mujoco==3.3.7",
+  "numpy==1.26.4",
+  "bddl==1.0.1",
+  "torch==2.5.1",
+  "future>=0.18",
+  "gym==0.25.2",
+  "easydict",
+  "cloudpickle",
+  "scipy<1.15",
+  "shapely>=2,<3",
+  "h5py",
+  "termcolor",
+  "matplotlib",
+  "imageio[ffmpeg]>=2.31",
+  "opencv-python<4.12",
+  "pyyaml",
+]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+default-groups = ["sim", "dev"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

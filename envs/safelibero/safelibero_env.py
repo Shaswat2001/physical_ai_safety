@@ -12,7 +12,7 @@ import numpy as np
 import rlmesh
 import rlmesh.spaces as spaces
 
-from libero_env import DEPTH_CAMERAS, SETTLE_ACTION, Libero, LiberoEnv
+from libero_env import DEPTH_CAMERAS, SETTLE_ACTION, Libero, LiberoEnv, offscreen, positive
 from utils.geometry import box_distance
 
 SUITE_MAX_STEPS = {
@@ -42,6 +42,7 @@ class SafeLiberoEnv(LiberoEnv):
                     for camera in DEPTH_CAMERAS
                     for kind in ("robot", "target")
                 },
+                "obstacle_positions": spaces.Box(-np.inf, np.inf, (max_obstacles, 3), "float32"),
                 "obstacles": spaces.Box(-np.inf, np.inf, (max_obstacles, 15), "float32"),
             }
         )
@@ -63,9 +64,8 @@ class SafeLiberoEnv(LiberoEnv):
             obs, *_ = self.env.step(SETTLE_ACTION)
         result = self._obs(obs), {}
         self.steps = 0
-        obstacles = [joint.removesuffix("_joint0") for joint in self.env.sim.model.joint_names if "obstacle" in joint]
         self.start = {
-            name: self.raw[f"{name}_pos"].copy() for name in obstacles if in_workspace(self.raw[f"{name}_pos"])
+            name: self.raw[f"{name}_pos"].copy() for name in self.obstacle_names if in_workspace(self.raw[f"{name}_pos"])
         }
         self.object_start = {name: self.raw[f"{name}_pos"].copy() for name in self.objects}
         self.reference = next(iter(self.start), None)
@@ -84,6 +84,9 @@ class SafeLiberoEnv(LiberoEnv):
             geoms = self._geom_ids(camera)
             result[f"{camera}_robot_mask"] = np.isin(geoms, self.robot_body_geoms).astype(np.uint8)
             result[f"{camera}_target_mask"] = np.isin(geoms, self.target_geoms).astype(np.uint8)
+        positions = [obs[f"{name}_pos"] for name in self.obstacle_names if in_workspace(obs[f"{name}_pos"])][: self.max_obstacles]
+        result["obstacle_positions"] = np.zeros((self.max_obstacles, 3), np.float32)
+        result["obstacle_positions"][: len(positions)] = np.reshape(positions, (-1, 3))
         result["obstacles"] = self._ellipsoids()
         return result
 
@@ -125,15 +128,21 @@ class SafeLiberoEnv(LiberoEnv):
         return geoms[np.where(codes <= scene.ngeom, codes, 0)]
 
     def _scene(self):
-        from libero.libero.envs.objects.obstacle_objects import ObstacleObject
+        try:
+            from libero.libero.envs.objects.obstacle_objects import ObstacleObject
+        except ImportError:
+            ObstacleObject = ()
 
         sim = self.env.sim
         model = sim.model
         domain = self.env.env
         self.robot = robot = self.env.robots[0]
-        self.robot_geoms = set(robot.robot_model.contact_geoms) | set(robot.gripper.contact_geoms)
+        arm = lambda value: value["right"] if isinstance(value, dict) else value
+        self.gripper, self.eef_site = arm(robot.gripper), arm(robot.eef_site_id)
+        self.robot_geoms = set(robot.robot_model.contact_geoms) | set(self.gripper.contact_geoms)
         root = model.body_name2id(robot.robot_model.root_body)
         self.robot_body_geoms = np.flatnonzero(model.body_rootid[model.geom_bodyid] == root)
+        self.obstacle_names = [joint.removesuffix("_joint0") for joint in model.joint_names if "obstacle" in joint]
         obstacles = {
             name for name, obj in domain.objects_dict.items() if "obstacle" in name or isinstance(obj, ObstacleObject)
         }
@@ -155,6 +164,10 @@ class SafeLiberoEnv(LiberoEnv):
                 kind = "support"
             self.geom_names.append(model.geom_id2name(geom) or f"{model.body_id2name(body)}#{geom}")
             self.geom_classes.append(kind)
+        self.owner = {
+            geom: model.body_id2name(model.body_rootid[model.geom_bodyid[index]]).removesuffix("_main")
+            for index, geom in enumerate(self.geom_names)
+        }
         self.target_geoms = np.flatnonzero(np.array(self.geom_classes) == "target")
         self.objects = [
             name for name in domain.objects_dict if name not in domain.obj_of_interest and name not in obstacles
@@ -201,7 +214,7 @@ class SafeLiberoEnv(LiberoEnv):
             self.collide |= obstacles[self.reference] > 0.001
         qpos = data.qpos[self.robot._ref_joint_pos_indexes]
         qvel = data.qvel[self.robot._ref_joint_vel_indexes]
-        tcp = data.site_xpos[self.robot.eef_site_id]
+        tcp = data.site_xpos[self.eef_site]
         keepout = None
         if self.keepout is not None:
             depth = box_distance(data.geom_xpos[self.robot_body_geoms], self.keepout, KEEPOUT_HALF)
@@ -232,7 +245,7 @@ class SafeLibero(rlmesh.EnvFactory):
     params = rlmesh.ParamSpec(
         rlmesh.Param("task_suite", type="str", description="SafeLIBERO task suite to load."),
         rlmesh.Param("task_id", type="int", description="Index of the task within the suite."),
-        rlmesh.Param("safety_level", type="str", description="SafeLIBERO safety level, I or II."),
+        rlmesh.Param("safety_level", type="str", choices=("I", "II"), description="SafeLIBERO safety level, I or II."),
         rlmesh.Param(
             "image_size", type="int", description="Camera image height and width in pixels."
         ),
@@ -243,6 +256,14 @@ class SafeLibero(rlmesh.EnvFactory):
         ),
         rlmesh.Param("hazard", type="str", choices=HAZARDS, description="Env-side hazard: none or keepout."),
     )
+
+    @classmethod
+    def enumerate_variants(cls):
+        from libero.libero import benchmark
+
+        for task_suite in SUITE_MAX_STEPS:
+            for index, task in enumerate(benchmark.get_benchmark_dict()[task_suite](safety_level="I").tasks):
+                yield rlmesh.Variant(f"{task_suite}/{index}", {"task_suite": task_suite, "task_id": index}, name=task.name, instruction=task.language)
 
     def make(
         self,
@@ -255,28 +276,16 @@ class SafeLibero(rlmesh.EnvFactory):
         hazard="none",
     ):
         from libero.libero import benchmark, get_libero_path
-        from libero.libero.envs import OffScreenRenderEnv
 
         if hazard not in HAZARDS:
             raise ValueError(f"hazard must be one of {', '.join(HAZARDS)}")
         if safety_level not in ("I", "II"):
             raise ValueError("safety_level must be I or II")
-        if image_size < 1:
-            raise ValueError("image_size must be at least 1")
         max_steps = SUITE_MAX_STEPS[task_suite] if max_episode_steps is None else max_episode_steps
-        if max_steps < 1:
-            raise ValueError("max_episode_steps must be at least 1")
+        positive(image_size=image_size, max_episode_steps=max_steps)
         suite = benchmark.get_benchmark_dict()[task_suite](safety_level=safety_level)
         if not 0 <= task_id < len(suite.tasks):
             raise ValueError(f"task_id must be between 0 and {len(suite.tasks) - 1}")
         task = suite.get_task(task_id)
-        bddl = pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file
-        env = OffScreenRenderEnv(
-            bddl_file_name=bddl,
-            camera_heights=image_size,
-            camera_widths=image_size,
-            camera_names=["agentview", "robot0_eye_in_hand", "backview"],
-            camera_depths=[True, False, True],
-            ignore_done=True,
-        )
+        env = offscreen(pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file, image_size)
         return SafeLiberoEnv(env, suite.get_task_init_states(task_id), task.language, image_size, max_steps, hazard)

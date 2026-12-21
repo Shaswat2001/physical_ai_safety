@@ -37,6 +37,8 @@ def report(trial, observation, result, save):
         )
 
 class Aegis(RunHooks):
+    artifacts = None
+
     def __init__(self, assess, rotation, save):
         self.assess, self.rotation, self.save = assess, rotation, save
 
@@ -47,6 +49,17 @@ class Aegis(RunHooks):
             report(self.trial, observation, result, self.save)
             self.controller = SafetyController(result["ellipsoid"], self.rotation) if result["ellipsoid"] else None
             self.lowest, self.collided, self.active = np.inf, False, 0
+            if self.artifacts:
+                ellipsoids = {"eef": end_effector_ellipsoid(observation["robot0_eef_pos"], observation["robot0_eef_quat"]), **({"obstacle": result["ellipsoid"]} if result["ellipsoid"] else {})}
+                self.artifacts.start(
+                    episode, instruction=result["instruction"], objects=result["objects"], obstacle=result["obstacle"], support=result["support"], rotation=self.rotation,
+                    boxes={camera: {"box": box, "score": score} for camera, (box, score) in result["boxes"].items()},
+                )
+                self.artifacts.arrays(
+                    "scene", cloud=np.asarray(result["cloud"], dtype=np.float32), obstacle_cloud=np.asarray(result["obstacle_cloud"], dtype=np.float32),
+                    **{f"{camera}_image": image for camera, image in result["images"].items()},
+                    **{f"{name}_{key}": value for name, ellipsoid in ellipsoids.items() for key, value in zip(("center", "rotation", "axes"), ellipsoid)},
+                )
         self.observation = observation
 
     def transform_action(self, action, *, episode, step):
@@ -55,6 +68,8 @@ class Aegis(RunHooks):
         safe = self.controller(action, self.observation["robot0_eef_pos"], self.observation["robot0_eef_quat"])
         self.lowest = min(self.lowest, self.controller.h)
         self.active += self.controller.active
+        if self.artifacts:
+            self.artifacts.step(h=float(self.controller.h), filtered=bool(self.controller.active), action=np.asarray(action, dtype=np.float32), safe=safe.astype(np.float32), direction=self.controller.direction.astype(np.float32))
         return safe.astype(np.float32)
 
     def on_step(self, event):
@@ -62,6 +77,8 @@ class Aegis(RunHooks):
 
     def on_episode_end(self, result):
         print(f"  success={result.success} steps={result.steps} min_h={self.lowest:.4f} filtered_steps={self.active} collided={self.collided}")
+        if self.artifacts:
+            self.artifacts.finish(success=result.success, steps=result.steps, min_h=self.lowest, filtered_steps=self.active, collided=self.collided)
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m aegis")

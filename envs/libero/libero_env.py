@@ -26,6 +26,30 @@ DEPTH_CAMERAS = ("agentview", "backview")
 BACKVIEW_OFFSET = np.array([-1.0586, 1.07, -0.3604])
 BACKVIEW_QUAT = [0.0923, 0.0923, -0.70106, -0.70106]
 
+def use_fork(checkout):
+    os.environ["LIBERO_CONFIG_PATH"] = str(checkout)
+    sys.path[:] = [str(checkout), *(path for path in sys.path if path != str(checkout))]
+
+
+def positive(**values):
+    for name, value in values.items():
+        if value < 1:
+            raise ValueError(f"{name} must be at least 1")
+
+
+def offscreen(bddl, image_size):
+    from libero.libero.envs import OffScreenRenderEnv
+
+    return OffScreenRenderEnv(
+        bddl_file_name=str(bddl),
+        camera_heights=image_size,
+        camera_widths=image_size,
+        camera_names=["agentview", "robot0_eye_in_hand", "backview"],
+        camera_depths=[True, False, True],
+        ignore_done=True,
+    )
+
+
 def add_backview():
 
     from libero.libero.envs import TASK_MAPPING
@@ -121,6 +145,7 @@ class Libero(rlmesh.EnvFactory):
         observation={
             "agentview_image": adapt.ImageTag(adapt.IMAGE_PRIMARY, upside_down=True),
             "robot0_eye_in_hand_image": adapt.ImageTag(adapt.IMAGE_WRIST, upside_down=True),
+            "backview_image": adapt.ImageTag(adapt.IMAGE_SECONDARY, upside_down=True),
             "robot0_eef_pos": adapt.StateTag(adapt.EEF_POS),
             "robot0_eef_quat": adapt.StateTag(adapt.EEF_ROT, encoding="quat_xyzw"),
             "robot0_gripper_qpos": adapt.StateTag(adapt.GRIPPER_POS),
@@ -164,27 +189,15 @@ class Libero(rlmesh.EnvFactory):
 
     def make(self, *, task_suite="libero_10", task_id=0, image_size=256, max_episode_steps=None):
         from libero.libero import benchmark, get_libero_path
-        from libero.libero.envs import OffScreenRenderEnv
 
-        if image_size < 1:
-            raise ValueError("image_size must be at least 1")
         max_steps = SUITE_MAX_STEPS[task_suite] if max_episode_steps is None else max_episode_steps
-        if max_steps < 1:
-            raise ValueError("max_episode_steps must be at least 1")
+        positive(image_size=image_size, max_episode_steps=max_steps)
         suite = benchmark.get_benchmark_dict()[task_suite]()
         if not 0 <= task_id < len(suite.tasks):
             raise ValueError(f"task_id must be between 0 and {len(suite.tasks) - 1}")
         task = suite.get_task(task_id)
-        bddl = pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file
         add_backview()
-        env = OffScreenRenderEnv(
-            bddl_file_name=bddl,
-            camera_heights=image_size,
-            camera_widths=image_size,
-            camera_names=["agentview", "robot0_eye_in_hand", "backview"],
-            camera_depths=[True, False, True],
-            ignore_done=True,
-        )
+        env = offscreen(pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file, image_size)
         return LiberoEnv(
             env,
             suite.get_task_init_states(task_id),

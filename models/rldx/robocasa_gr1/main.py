@@ -1,29 +1,12 @@
 import numpy as np
 import rlmesh.adapters as adapt
+from vla import gr1_spec
 
 from rldx_model import RLDX
 
-
 class RLDXGR1(RLDX):
     native_chunk = 16
-    spec = adapt.ModelSpec(
-        input={
-            "image": adapt.Image(adapt.IMAGE_PRIMARY, stack=4, stride=2),
-            "left_arm": adapt.State(adapt.JOINT_POS, part=adapt.LEFT_ARM),
-            "left_hand": adapt.State(adapt.GRIPPER_POS, part=adapt.LEFT_ARM),
-            "right_arm": adapt.State(adapt.JOINT_POS, part=adapt.RIGHT_ARM),
-            "right_hand": adapt.State(adapt.GRIPPER_POS, part=adapt.RIGHT_ARM),
-            "waist": adapt.State(adapt.JOINT_POS, part=adapt.TORSO),
-            "prompt": adapt.Text(adapt.INSTRUCTION),
-        },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.LEFT_ARM, dim=7),
-            adapt.Actuator(adapt.ACTION_GRIPPER, part=adapt.LEFT_ARM, dim=6),
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.RIGHT_ARM, dim=7),
-            adapt.Actuator(adapt.ACTION_GRIPPER, part=adapt.RIGHT_ARM, dim=6),
-            adapt.Actuator(adapt.ACTION_JOINT_POS, part=adapt.TORSO, dim=3),
-        ),
-    )
+    spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, stack=4, stride=2), ("left_arm", "left_hand", "right_arm", "right_hand", "waist"))
 
     def load(
         self,

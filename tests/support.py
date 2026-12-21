@@ -83,6 +83,8 @@ class ChunkModel(Model):
 def load_module(relative_path, name, monkeypatch):
     path = ROOT / relative_path
     assert path.is_file(), f"Missing {relative_path}"
+    if path.relative_to(ROOT).parts[0] == "models":
+        monkeypatch.syspath_prepend(str(ROOT / "models/common"))
     if path.parts[-4:-3] == ("models",):
         monkeypatch.syspath_prepend(str(path.parents[1]))
     spec = importlib.util.spec_from_file_location(name, path)

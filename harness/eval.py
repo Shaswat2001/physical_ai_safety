@@ -6,7 +6,7 @@ from pathlib import Path
 
 from rlmesh.numpy import Model
 
-from harness.record import Media, StepLog
+from harness.record import Artifacts, Media, StepLog
 from harness.shield import Shield
 
 def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=(), execution_horizon=None, video=False, trial_index_base=0, hooks=()):
@@ -16,6 +16,9 @@ def run(env, model, *, episodes, seed=0, max_steps=None, out, guards=(), executi
     out.mkdir(parents=True)
     log = StepLog(out / "steps.jsonl")
     hooks = [Shield(guards, log), *hooks, *([Media(out / "videos")] if video else [])]
+    for hook in hooks:
+        if hasattr(hook, "artifacts"):
+            hook.artifacts = Artifacts(out / "artifacts")
     try:
         result = model.run(
             env,

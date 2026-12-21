@@ -1,5 +1,6 @@
 import sys
-from types import ModuleType
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -252,3 +253,52 @@ def test_gr1_specs_resolve_and_map_joints(monkeypatch, path, name, order):
     command = np.concatenate([np.full(widths[key], list(parts).index(key) + 1.0) for key in keys]).astype(np.float32)
     expected = np.concatenate([np.full(dim, index + 1.0) for index, (_, dim) in enumerate(parts.values())])
     np.testing.assert_array_equal(adapter.transform_action(command), expected)
+
+
+def test_vla_guiding_patches_only_when_guided_and_always_restores(monkeypatch):
+    vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
+    target = SimpleNamespace(forward="original")
+    with vla.VLA.guiding(SimpleNamespace(guide=None, project=None, correct=None), (target, "forward", "guided")):
+        assert target.forward == "original"
+    with pytest.raises(RuntimeError), vla.VLA.guiding(SimpleNamespace(guide=print, project=None, correct=None), (target, "forward", "guided")):
+        assert target.forward == "guided"
+        raise RuntimeError
+    assert target.forward == "original"
+
+
+def test_vla_projection_converts_translation_correction_to_model_velocity(monkeypatch):
+    vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
+    real, scale = np.zeros((2, 7)), np.full((2, 7), 0.5)
+    shift = np.r_[0.1, -0.2, 0.3, 9, 9, 9, 9]
+    correction = vla.VLA.projection(SimpleNamespace(project=lambda chunk: chunk + shift), real, scale, -0.1)
+    np.testing.assert_allclose(correction, np.tile(shift[:3] / 0.5 / -0.1, (2, 1)))
+
+
+def test_vla_correction_moves_clean_estimate_as_acg_assumes_in_both_time_conventions(monkeypatch):
+    vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
+    rng = np.random.default_rng()
+    x, v, c, scale, offset = rng.normal(size=(5, 4, 7))
+    seen = []
+    model = SimpleNamespace(correct=lambda real, scale, speed, time: seen.append(time) or c[:, :3])
+    for rising, t, clean in ((False, 0.3, lambda v: x - 0.3 * v), (True, 0.7, lambda v: x + 0.3 * v)):
+        shifted = v.copy()
+        shifted[:, :3] += vla.VLA.correction(model, offset + scale * clean(v), scale, v, t, rising=rising)
+        np.testing.assert_allclose(scale * (clean(shifted) - clean(v)), np.c_[-0.3 * c[:, :3] * scale[:, :3], np.zeros((4, 4))])
+    np.testing.assert_allclose(seen, [0.3, 0.3])
+    root = Path(__file__).resolve().parents[1] / "models"
+    hooked = [path for path in root.glob("*/**/*.py") if ".venv" not in path.parts and "if self.project is not None:" in path.read_text()]
+    assert len(hooked) > 10 and all("self.correction(" in path.read_text() for path in hooked)
+
+
+def test_predict_chunk_takes_no_second_positional_so_rlmesh_horizon_never_lands_in_clip():
+    import ast
+
+    root = Path(__file__).resolve().parents[1] / "models"
+    defs = [node for path in root.rglob("*.py") if ".venv" not in path.parts for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.FunctionDef) and node.name == "predict_chunk"]
+    assert len(defs) > 10 and all(len(node.args.args) == 2 for node in defs)
+
+
+def test_every_model_with_a_denoiser_hands_it_to_rectify_before_sampling():
+    root = Path(__file__).resolve().parents[1] / "models"
+    hooked = [path.read_text() for path in root.rglob("*.py") if ".venv" not in path.parts and "def denoiser(self, observation" in path.read_text()]
+    assert len(hooked) > 10 and all("if self.rectify is not None:" in text and "self.rectify(*self.denoiser(observation))" in text for text in hooked)

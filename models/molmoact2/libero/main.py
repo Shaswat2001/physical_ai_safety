@@ -1,10 +1,9 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, default_device, libero_action
 
-
-class MolmoAct2(Model):
-    guide = corrector = None
+class MolmoAct2(VLA):
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=378, allow_upscale=True),
@@ -16,11 +15,7 @@ class MolmoAct2(Model):
             ),
             "prompt": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-        ),
+        output=libero_action(range=(-1.0, 1.0)),
     )
 
     def load(self, checkpoint="allenai/MolmoAct2-LIBERO", revision="0d24a92bd1faf321ef497c3bbd5681af97c65aa2", norm_tag="libero", steps=10):
@@ -29,7 +24,7 @@ class MolmoAct2(Model):
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
         path = snapshot_download(checkpoint, revision=revision)
-        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        device = default_device()
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True, extra_special_tokens={})
         self.model = AutoModelForImageTextToText.from_pretrained(
             path, trust_remote_code=True, torch_dtype=torch.bfloat16 if device == "cuda" else torch.float32
@@ -52,7 +47,7 @@ class MolmoAct2(Model):
             normalize_language=True,
         )
 
-    def flow(self, observation):
+    def denoiser(self, observation):
         import torch
 
         stats, expert = self.model._get_robot_stats(), self.model.model._require_action_expert()
@@ -82,33 +77,39 @@ class MolmoAct2(Model):
 
         return run, torch.randn((1, config.max_action_horizon, config.max_action_dim), device=device)
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import itertools
 
         import torch
 
-        if self.corrector is not None:
-            return self.corrector(*self.flow(observation))
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
         stats, expert = self.model._get_robot_stats(), self.model.model._require_action_expert()
         velocity, ticks = expert.forward_with_context, itertools.count()
 
-        def guided(actions, timesteps, **kwargs):
+        def real_units(x):
+            x = x[0, :, :7].float().cpu().numpy()
+            real, one, zero = (stats.unnormalize_action(a, self.norm_tag) for a in (x, np.ones_like(x), np.zeros_like(x)))
+            return real, one - zero
+
+        def steered(actions, timesteps, **kwargs):
             v = velocity(actions, timesteps, **kwargs)
-            clean = (actions + (1 - next(ticks) / self.steps) * v)[0, :, :7].float().cpu().numpy()
-            real, one, zero = (stats.unnormalize_action(a, self.norm_tag) for a in (clean, np.ones_like(clean), np.zeros_like(clean)))
-            grad = torch.as_tensor(self.guide(real) * (one - zero), dtype=v.dtype, device=v.device)
-            v[0, :, :7] -= grad.clamp(-clip, clip)
+            tick = next(ticks)
+            if self.guide is not None:
+                real, scale = real_units(actions + (1 - tick / self.steps) * v)
+                grad = torch.as_tensor(self.guide(real) * scale, dtype=v.dtype, device=v.device)
+                v[0, :, :7] -= grad.clamp(-clip, clip)
+            if self.correct is not None:
+                real, scale = real_units(actions + (1 - tick / self.steps) * v)
+                correction = self.correction(real, scale, v[0, :, :7].float().cpu().numpy(), tick / self.steps, rising=True)
+                v[0, :, :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
+            if self.project is not None:
+                noisy = (actions + v / self.steps)[0, :, :7].float().cpu().numpy()
+                offset, scale = real_units(torch.zeros_like(actions))
+                v[0, :, :3] += torch.as_tensor(self.projection(offset + scale * noisy, scale, 1 / self.steps), dtype=v.dtype, device=v.device)
             return v
 
-        if self.guide is not None:
-            expert.forward_with_context = guided
-        try:
-            with torch.no_grad():
-                out = self.model.predict_action(**self.inputs(observation), enable_cuda_graph=self.guide is None)
-        finally:
-            expert.forward_with_context = velocity
+        with self.guiding((expert, "forward_with_context", steered)), torch.inference_mode():
+            out = self.model.predict_action(**self.inputs(observation), enable_cuda_graph=self.guide is None and self.project is None and self.correct is None)
         actions = out.actions.float().cpu().numpy() if torch.is_tensor(out.actions) else np.asarray(out.actions)
         return actions.reshape(-1, 7).astype(np.float32)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

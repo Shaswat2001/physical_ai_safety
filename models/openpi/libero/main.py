@@ -1,10 +1,9 @@
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, libero_action
 
-
-class OpenPI(Model):
+class OpenPI(VLA):
     native_chunk = 10
-    guide = corrector = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "observation/image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="bilinear_aa"),
@@ -16,11 +15,7 @@ class OpenPI(Model):
             ),
             "prompt": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-        ),
+        output=libero_action(range=(-1.0, 1.0)),
     )
 
     def load(self, checkpoint="gs://openpi-assets/checkpoints/pi05_libero", config="pi05_libero"):
@@ -31,7 +26,7 @@ class OpenPI(Model):
         self.samplers = {}
         print(f"openpi: loaded {checkpoint}")
 
-    def flow(self, observation, steps=10):
+    def denoiser(self, observation, steps=10):
         import jax
         import jax.numpy as jnp
         import numpy as np
@@ -77,16 +72,16 @@ class OpenPI(Model):
 
         return run, torch.randn((1, *zero.shape))
 
-    def predict_chunk(self, observation, clip=1.0):
-        if self.corrector is not None:
-            return self.corrector(*self.flow(observation))
-        if self.guide is None:
+    def predict_chunk(self, observation, *, clip=1.0):
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
+        if self.guide is None and self.project is None and self.correct is None:
             return self.policy.infer(observation)["actions"]
         import jax
         import numpy as np
         from openpi.shared import nnx_utils
 
-        policy, sample, loop = self.policy, self.policy._sample_actions, jax.lax.while_loop
+        policy, loop = self.policy, jax.lax.while_loop
         state = np.asarray(observation["observation/state"])
 
         def post(actions):
@@ -99,24 +94,37 @@ class OpenPI(Model):
             grad[0, :, : real.shape[-1]] = np.clip(self.guide(real) * scale, -clip, clip)
             return grad
 
+        def projected(noisy):
+            real = post(noisy[0])
+            delta = np.zeros_like(noisy)
+            delta[0, :, :3] = self.projection(real, post(noisy[0] + 1) - real, 1.0)
+            return delta
+
+        def corrected(clean, velocity, time):
+            real = post(clean[0])
+            delta = np.zeros_like(clean)
+            delta[0, :, :3] = self.correction(real, post(clean[0] + 1) - real, velocity[0, :, : real.shape[-1]], float(time))
+            return delta
+
         def guided_loop(cond, step, carry):
             def body(carry):
                 x_t, time = carry
                 x_next, time_next = step(carry)
                 dt = time_next - time
-                clean = x_t - time * (x_next - x_t) / dt
-                grad = jax.pure_callback(guided, jax.ShapeDtypeStruct(x_t.shape, x_t.dtype), clean)
-                return x_next + dt * grad, time_next
+                if self.guide is not None:
+                    clean = x_t - time * (x_next - x_t) / dt
+                    x_next = x_next + dt * jax.pure_callback(guided, jax.ShapeDtypeStruct(x_t.shape, x_t.dtype), clean)
+                if self.correct is not None:
+                    velocity = (x_next - x_t) / dt
+                    x_next = x_next + dt * jax.pure_callback(corrected, jax.ShapeDtypeStruct(x_t.shape, x_t.dtype), x_t - time * velocity, velocity, time)
+                if self.project is not None:
+                    x_next = x_next + jax.pure_callback(projected, jax.ShapeDtypeStruct(x_t.shape, x_t.dtype), x_next)
+                return x_next, time_next
 
             return loop(cond, body, carry)
 
-        if clip not in self.samplers:
-            self.samplers[clip] = nnx_utils.module_jit(policy._model.sample_actions)
-        jax.lax.while_loop, policy._sample_actions = guided_loop, self.samplers[clip]
-        try:
+        key = (clip, self.guide is not None, self.project is not None, self.correct is not None)
+        if key not in self.samplers:
+            self.samplers[key] = nnx_utils.module_jit(policy._model.sample_actions)
+        with self.guiding((jax.lax, "while_loop", guided_loop), (policy, "_sample_actions", self.samplers[key])):
             return policy.infer(observation)["actions"]
-        finally:
-            jax.lax.while_loop, policy._sample_actions = loop, sample
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

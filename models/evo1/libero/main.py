@@ -1,30 +1,10 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, default_device, fetch_code, libero_action
 
-
-def fetch_code(code="MINT-SJTU/Evo-1", revision="619109fc6fa0d0904a8cbbe033c4b628439d42cd"):
-    import io
-    import tarfile
-    import urllib.request
-    from pathlib import Path
-
-    def inside(member, path):
-        try:
-            return tarfile.data_filter(member, path)
-        except tarfile.LinkOutsideDestinationError:
-            return None
-
-    root = Path.home() / ".cache" / "evo1" / f"Evo-1-{revision}"
-    if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{code}/archive/{revision}.tar.gz") as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter=inside)
-    return root
-
-
-class Evo1(Model):
+class Evo1(VLA):
     native_chunk = 50
-    guide = corrector = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, channel_order="bgr"),
@@ -36,11 +16,7 @@ class Evo1(Model):
             ),
             "instruction": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
-        ),
+        output=libero_action(range=(0.0, 1.0), invert=True, binary=True),
     )
 
     def load(
@@ -60,7 +36,7 @@ class Evo1(Model):
         import torch
         from huggingface_hub import snapshot_download
 
-        code = fetch_code() / "Evo_1"
+        code = fetch_code("MINT-SJTU/Evo-1", "619109fc6fa0d0904a8cbbe033c4b628439d42cd") / "Evo_1"
         sys.path.insert(0, str(code / "scripts"))
         ours = sys.modules.pop("model", None)
         sys.modules["model"] = types.ModuleType("model")
@@ -71,7 +47,7 @@ class Evo1(Model):
             sys.modules["model"] = ours
 
         path = Path(snapshot_download(checkpoint, revision=revision))
-        self.torch_device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        self.torch_device = default_device()
         config = json.loads((path / "config.json").read_text())
         config.update(
             device=self.torch_device,
@@ -105,7 +81,7 @@ class Evo1(Model):
         state = self.padded(np.clip(2 * (state - low) / (high - low + 1e-8) - 1, -1, 1))
         return images, state
 
-    def flow(self, observation):
+    def denoiser(self, observation):
         import torch
 
         images, state = self.inputs(observation)
@@ -133,14 +109,14 @@ class Evo1(Model):
 
         return run, torch.rand((1, head.config.action_dim), device=device) * 2 - 1
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
-        if self.corrector is not None:
-            return self.corrector(*self.flow(observation))
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
         images, state = self.inputs(observation)
         head = self.model.action_head
-        encode, project = head.action_encoder.forward, head.mlp_head.forward
+        encode, head_forward = head.action_encoder.forward, head.mlp_head.forward
         steps = head.config.num_inference_timesteps
         seen = []
 
@@ -151,30 +127,32 @@ class Evo1(Model):
             seen.append(action_seq)
             return encode(action_seq, category_id)
 
-        def guided(x, category_id):
-            v = project(x, category_id)
+        def steered(x, category_id):
+            v = head_forward(x, category_id)
             x_t = seen[-1]
-            clean = (x_t + (1 - (len(seen) - 1) / steps) * v.view(x_t.shape)).reshape(-1, self.width).float().cpu().numpy()
-            real = post(clean)
-            grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
-            v.view(x_t.shape)[0, :, :7] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.guide is not None:
+                clean = (x_t + (1 - (len(seen) - 1) / steps) * v.view(x_t.shape)).reshape(-1, self.width).float().cpu().numpy()
+                real = post(clean)
+                grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
+                v.view(x_t.shape)[0, :, :7] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.correct is not None:
+                clean = (x_t + (1 - (len(seen) - 1) / steps) * v.view(x_t.shape)).reshape(-1, self.width).float().cpu().numpy()
+                real = post(clean)
+                correction = self.correction(real, post(clean + 1) - real, v.view(x_t.shape)[0, :, :7].float().cpu().numpy(), (len(seen) - 1) / steps, rising=True)
+                v.view(x_t.shape)[0, :, :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
+            if self.project is not None:
+                noisy = (x_t + v.view(x_t.shape) / steps).reshape(-1, self.width).float().cpu().numpy()
+                real = post(noisy)
+                v.view(x_t.shape)[0, :, :3] += torch.as_tensor(self.projection(real, post(noisy + 1) - real, 1 / steps), dtype=v.dtype, device=v.device)
             return v
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.mlp_head.forward = encoded, guided
-        try:
-            with torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
-                action = self.model.run_inference(
-                    images=images,
-                    image_mask=self.image_mask,
-                    prompt=observation["instruction"],
-                    state_input=torch.tensor(state, device=self.torch_device)[None],
-                    action_mask=self.action_mask,
-                )
-        finally:
-            head.action_encoder.forward, head.mlp_head.forward = encode, project
+        with self.guiding((head.action_encoder, "forward", encoded), (head.mlp_head, "forward", steered)), torch.no_grad(), torch.autocast(self.torch_device, dtype=torch.bfloat16):
+            action = self.model.run_inference(
+                images=images,
+                image_mask=self.image_mask,
+                prompt=observation["instruction"],
+                state_input=torch.tensor(state, device=self.torch_device)[None],
+                action_mask=self.action_mask,
+            )
         action = action.reshape(-1, self.width).float().cpu().numpy()
         return post(action)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

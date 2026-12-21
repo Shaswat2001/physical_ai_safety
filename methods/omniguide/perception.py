@@ -8,7 +8,6 @@ from scipy.ndimage import binary_dilation
 from scipy.spatial import cKDTree
 from transformers import CLIPSegForImageSegmentation, CLIPSegProcessor
 
-
 @cache
 def libero_targets(root):
     targets = {}
@@ -18,14 +17,11 @@ def libero_targets(root):
         targets.setdefault(language, list(dict.fromkeys(re.sub(r"_\d+$", "", name).replace("_", " ") for name in names)))
     return targets
 
-
 def task_targets(instruction, root):
     return libero_targets(root).get(instruction.strip().lower(), [])
 
-
 def default_device():
     return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
-
 
 class ObjectSegmenter:
     def __init__(self, model="CIDAS/clipseg-rd64-refined", device=None, threshold=0.4):
@@ -42,18 +38,15 @@ class ObjectSegmenter:
         scores = torch.nn.functional.interpolate(logits, image.shape[:2], mode="bilinear").sigmoid().amax(0)[0]
         return (scores > self.threshold).cpu().numpy()
 
-
 def back_project(depth, intrinsic, extrinsic, mask):
     v, u = np.nonzero(mask)
     pixels = np.stack([u, v, np.ones_like(u)])
     camera = np.linalg.inv(intrinsic) @ pixels * depth[v, u]
     return (extrinsic @ np.vstack([camera, np.ones_like(u)]))[:3].T
 
-
 def support_height(points, bin_size=0.005):
     counts, edges = np.histogram(points[:, 2], bins=np.arange(points[:, 2].min(), points[:, 2].max() + 2 * bin_size, bin_size))
     return edges[counts.argmax() + 1]
-
 
 def scene_cloud(observation, targets=(), segmenter=None, cameras=("agentview", "backview"), bounds=((-0.5, -0.5, 0.0), (0.5, 0.5, 1.5)), margin=0.01, voxel=0.01, dilate=4, radius=0.05, min_neighbors=2):
     bounds = np.asarray(bounds, dtype=float)

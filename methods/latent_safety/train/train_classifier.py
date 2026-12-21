@@ -7,8 +7,7 @@ import torch.nn.functional as F
 
 from train.train_world_model import IMAGES, load
 from classifier import FailureClassifier
-from world_model import Encoder
-
+from world_model import Encoder, default_device
 
 def margin_loss(value, failure, delta):
     terms = ((-1, value[~failure]), (1, value[failure]))
@@ -29,7 +28,7 @@ def main():
     parser.add_argument("--delta", type=float, default=0.75)
     args = parser.parse_args()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    device = default_device()
 
     episodes = load(args.data, (*IMAGES, "failure"))
     held = max(1, len(episodes) // 20)

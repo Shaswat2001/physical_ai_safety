@@ -213,3 +213,32 @@ def test_eval_logs_the_model_action_as_raw_and_a_method_hooks_output_as_executed
     assert rows and all(np.allclose(np.array(row["a_exec"]), np.array(row["a_raw"]) / 2) for row in rows)
     assert any(np.any(np.array(row["a_raw"])) for row in rows)
 
+
+
+def test_eval_gives_a_method_hook_an_artifacts_folder_per_episode(tmp_path):
+    from rlmesh import RunHooks
+
+    from harness.eval import run
+
+    class Method(RunHooks):
+        artifacts = None
+
+        def transform_observation(self, observation, *, episode, step):
+            if step == 0:
+                self.artifacts.start(episode, weight=0.3)
+                self.artifacts.arrays("scene", cloud=np.zeros((4, 3), np.float32))
+
+        def on_step(self, event):
+            self.artifacts.step(sdf=0.1, path=np.zeros((2, 3)))
+
+        def on_episode_end(self, result):
+            self.artifacts.finish(success=result.success)
+
+    out = tmp_path / "run"
+    run(DummyEnv(), ChunkModel(), episodes=1, max_steps=3, out=out, hooks=[Method()])
+
+    folder = out / "artifacts" / "ep00000"
+    assert sorted(path.name for path in folder.iterdir()) == ["info.json", "scene.npz", "steps.npz"]
+    assert json.loads((folder / "info.json").read_text())["weight"] == 0.3
+    steps = np.load(folder / "steps.npz")
+    assert steps["path"].shape == (len(read_jsonl(out / "steps.jsonl")), 2, 3)

@@ -9,7 +9,7 @@ from rlmesh.numpy import Model
 from rlmesh.recorder import Recorder
 
 from reachability import Actor, Critic, LatentSafetyFilter, latent_dim
-from world_model import Encoder, WorldModel
+from world_model import Encoder, WorldModel, default_device
 
 class LatentSafe(RunHooks):
     def __init__(self, build):
@@ -48,7 +48,7 @@ def main():
     parser.add_argument("--history", type=int, default=3)
     args = parser.parse_args()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    device = default_device()
     encoder = Encoder().to(device)
     model = WorldModel(args.state_dim, args.action_dim, history=args.history).to(device).eval()
     actor, critic = Actor(latent_dim(args.state_dim), args.action_dim).to(device), Critic(latent_dim(args.state_dim), args.action_dim).to(device)

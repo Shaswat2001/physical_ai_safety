@@ -1,8 +1,8 @@
 import numpy as np
 import rlmesh.adapters as adapt
+from vla import libero_action
 
 from abot_model import ABot
-
 
 class ABotLibero(ABot):
     native_chunk = 10
@@ -12,11 +12,7 @@ class ABotLibero(ABot):
             "wrist_image": adapt.Image(adapt.IMAGE_WRIST, size=224, resample="area"),
             "prompt": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True),
-        ),
+        output=libero_action(range=(0.0, 1.0), invert=True, binary=True),
     )
 
     def load(
@@ -32,7 +28,7 @@ class ABotLibero(ABot):
     def example(self, observation):
         return {"image": [np.asarray(observation["image"]), np.asarray(observation["wrist_image"])], "lang": observation["prompt"]}
 
-    def flow(self, observation, width=7):
+    def denoiser(self, observation, width=7):
         from unittest import mock
 
         import torch
@@ -63,7 +59,7 @@ class ABotLibero(ABot):
 
         return run, torch.randn(shape, device=seen[0].device)
 
-    def predict_chunk(self, observation, clip=1.0):
-        if self.corrector is not None:
-            return self.corrector(*self.flow(observation))
+    def predict_chunk(self, observation, *, clip=1.0):
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
         return self.unnormalize(self.normalized(self.example(observation), clip)[:, -7:])

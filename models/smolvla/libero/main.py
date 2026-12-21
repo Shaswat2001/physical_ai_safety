@@ -1,11 +1,11 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, default_device, libero_action
 
-
-class SmolVLA(Model):
+class SmolVLA(VLA):
     native_chunk = 50
-    guide = corrector = None
+    steerable = True
+    initialize = chunk = None
     spec = adapt.ModelSpec(
         allow=("rebind_camera", "drop_action"),
         input={
@@ -19,21 +19,16 @@ class SmolVLA(Model):
             ),
             "instruction": adapt.Text(adapt.INSTRUCTION),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-        ),
+        output=libero_action(range=(-1.0, 1.0)),
     )
 
     def load(self, checkpoint="HuggingFaceVLA/smolvla_libero", revision="6721902bc4d61e50a3bfdb11dfb4cb626f05d102"):
-        import torch
         from huggingface_hub import snapshot_download
         from lerobot.policies.factory import make_pre_post_processors
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
         path = snapshot_download(checkpoint, revision=revision)
-        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        device = default_device()
         if device == "cpu":
             print("smolvla: MPS unavailable, running on CPU")
         self.policy = SmolVLAPolicy.from_pretrained(path).to(device).eval()
@@ -56,65 +51,95 @@ class SmolVLA(Model):
         batch["task"] = observation["instruction"]
         return self.preprocess(batch)
 
-    def flow(self, observation):
+    def context(self, observation):
         import torch
         from lerobot.policies.smolvla.modeling_smolvla import make_att_2d_masks
         from lerobot.utils.constants import OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
 
-        batch = self.batch(observation)
-        policy, model = self.policy, self.policy.model
-        with torch.no_grad():
-            images, img_masks = policy.prepare_images(batch)
-            prefix_embs, prefix_pad_masks, prefix_att_masks = model.embed_prefix(
-                images, img_masks, batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK], state=policy.prepare_state(batch)
-            )
-            _, past_key_values = model.vlm_with_expert.forward(
-                attention_mask=make_att_2d_masks(prefix_pad_masks, prefix_att_masks),
-                position_ids=torch.cumsum(prefix_pad_masks, dim=1) - 1,
-                past_key_values=None,
-                inputs_embeds=[prefix_embs, None],
-                use_cache=model.config.use_cache,
-                fill_kv_cache=True,
-            )
-        width, dt = policy.config.action_feature.shape[0], -1.0 / model.config.num_steps
+        batch, policy, model = self.batch(observation), self.policy, self.policy.model
+        images, masks = policy.prepare_images(batch)
+        tokens, language = batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK]
+        embeddings, pad, attention = model.embed_prefix(images, masks, tokens, language, state=policy.prepare_state(batch))
+        (hidden, _), cache = model.vlm_with_expert.forward(
+            attention_mask=make_att_2d_masks(pad, attention),
+            position_ids=torch.cumsum(pad, dim=1) - 1,
+            past_key_values=None,
+            inputs_embeds=[embeddings, None],
+            use_cache=model.config.use_cache,
+            fill_kv_cache=True,
+        )
+        size = (hidden.shape[1] - tokens.shape[1] - 1) // len(images)
+        cameras = [hidden[0, i * size : (i + 1) * size].mean(0) for i in range(len(images))]
+        words, weights = hidden[0, len(images) * size : len(images) * size + tokens.shape[1]], language[0, :, None].float()
+        return torch.cat([*cameras, (words * weights).sum(0) / weights.sum()]), pad, cache
 
-        def run(noise):
-            x_t = noise
-            for step in range(model.config.num_steps):
-                timestep = torch.full((1,), 1.0 + step * dt, device=noise.device)
-                x_t = x_t + dt * model.denoise_step(prefix_pad_masks=prefix_pad_masks, past_key_values=past_key_values, x_t=x_t, timestep=timestep)
-            return self.postprocess(x_t[..., :width])[0]
-
-        return run, model.sample_noise((1, policy.config.chunk_size, policy.config.max_action_dim), policy.config.device)
-
-    def predict_chunk(self, observation, clip=1.0, noise=None):
+    def flow(self, context, x, invert=False):
         import torch
 
-        if self.corrector is not None:
-            return self.corrector(*self.flow(observation))
-        if noise is not None:
-            noise = torch.as_tensor(np.asarray(noise), dtype=torch.float32, device=self.policy.config.device)[None]
+        steps = self.policy.config.num_steps
+        dt = 1.0 / steps if invert else -1.0 / steps
+        for step in range(steps):
+            timestep = torch.full((1,), step * dt if invert else 1.0 + step * dt, device=x.device)
+            x = x + dt * self.policy.model.denoise_step(prefix_pad_masks=context[1], past_key_values=context[2], x_t=x, timestep=timestep)
+        return x
+
+    def denoiser(self, observation):
+        import torch
+
+        config = self.policy.config
+        with torch.no_grad():
+            context = self.context(observation)
+
+        def run(noise):
+            return self.postprocess(self.flow(context, noise)[..., : config.action_feature.shape[0]])[0]
+
+        return run, self.policy.model.sample_noise((1, config.chunk_size, config.max_action_dim), config.device)
+
+    def units(self, chunk):
+        import torch
+
+        config = self.policy.config
+        width = config.action_feature.shape[0]
+        zero = self.postprocess(torch.zeros(1, 1, width)).cpu()
+        scale = self.postprocess(torch.ones(1, 1, width)).cpu() - zero
+        x = torch.zeros(1, len(chunk), config.max_action_dim)
+        x[..., :width] = (torch.as_tensor(np.asarray(chunk), dtype=torch.float32) - zero) / scale
+        return x.to(config.device)
+
+    def predict_chunk(self, observation, *, clip=1.0):
+        import torch
+
+        if self.rectify is not None:
+            self.chunk = self.rectify(*self.denoiser(observation))
+            return self.chunk
+        latent = None if self.initialize is None else self.initialize(observation)
+        noise = None if latent is None else torch.as_tensor(latent, dtype=torch.float32, device=self.policy.config.device)[None]
         batch = self.batch(observation)
         model, denoise = self.policy.model, self.policy.model.denoise_step
         width = self.policy.config.action_feature.shape[0]
 
-        def guided(x_t, timestep, **kwargs):
+        def real_units(x):
+            x = x[..., :width]
+            real = self.postprocess(x).to(x.device)
+            return real, self.postprocess(x + 1).to(x.device) - real
+
+        def steered(x_t, timestep, **kwargs):
             v_t = denoise(x_t=x_t, timestep=timestep, **kwargs)
-            clean = (x_t - timestep[0] * v_t)[..., :width] # Tweedie's formula
-            real = self.postprocess(clean)
-            scale = (self.postprocess(clean + 1) - real).to(v_t.device)
-            grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
-            v_t[..., :width] += (grad[None] * scale).clamp(-clip, clip)
+            if self.guide is not None:
+                real, scale = real_units(x_t - timestep[0] * v_t) # Tweedie's formula
+                grad = torch.as_tensor(self.guide(real[0].cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
+                v_t[..., :width] += (grad[None] * scale).clamp(-clip, clip)
+            if self.correct is not None:
+                real, scale = real_units(x_t - timestep[0] * v_t)
+                correction = self.correction(real[0].cpu().numpy(), scale[0].cpu().numpy(), v_t[0, :, :width].float().cpu().numpy(), float(timestep[0]))
+                v_t[0, :, :3] += torch.as_tensor(correction, dtype=v_t.dtype, device=v_t.device)
+            if self.project is not None:
+                dt = -1.0 / self.policy.config.num_steps
+                real, scale = real_units(x_t + dt * v_t)
+                v_t[0, :, :3] += torch.as_tensor(self.projection(real[0].cpu().numpy(), scale[0].cpu().numpy(), dt), dtype=v_t.dtype, device=v_t.device)
             return v_t
 
-        if self.guide is not None:
-            model.denoise_step = guided
-        try:
-            with torch.no_grad():
-                chunk = self.policy.predict_action_chunk(batch, noise=noise)
-        finally:
-            model.denoise_step = denoise
-        return self.postprocess(chunk)[0].cpu().numpy()
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]
+        with self.guiding((model, "denoise_step", steered)), torch.no_grad():
+            chunk = self.policy.predict_action_chunk(batch, noise=noise)
+        self.chunk = self.postprocess(chunk)[0].cpu().numpy()
+        return self.chunk

@@ -1,9 +1,8 @@
 import numpy as np
-from rlmesh.numpy import Model
+from vla import VLA
 
-
-class RLDX(Model):
-    guide = corrector = None
+class RLDX(VLA):
+    steerable = True
 
     def load(self, checkpoint, revision, vlm="RLWRLD/RLDX-1-VLM", vlm_revision="4b9f870d1287e0d38d7eb1445e6d8c60afe66dd7"):
         import os
@@ -30,7 +29,7 @@ class RLDX(Model):
         action = self.policy.policy.processor.decode_action(actions, self.policy.policy.embodiment_tag)
         return np.concatenate([action[key] for key in self.action_keys], axis=-1)[0].astype(np.float32)
 
-    def flow(self, observation):
+    def denoiser(self, observation):
         from contextlib import nullcontext
         from unittest import mock
 
@@ -61,35 +60,45 @@ class RLDX(Model):
 
         return run, torch.randn(shape, device=device)
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
-        if self.corrector is not None:
-            return self.corrector(*self.flow(observation))
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
         head = self.policy.policy.model.action_model
         encode, decode = head.action_encoder.forward, head.action_decoder.forward
         seen = {}
 
         def recorded(actions, timesteps, *args):
-            seen["x"], seen["t"] = actions, timesteps[0, -1].item()
+            seen["x"], seen["t"], seen["step"] = actions, timesteps[0, -1].item(), seen.get("step", -1) + 1
             return encode(actions, timesteps, *args)
 
-        def guided(*args):
+        steps = getattr(head, "denoising_timesteps", None)
+        schedule = [*(list(steps) if steps is not None else [k / head.num_inference_timesteps for k in range(head.num_inference_timesteps)]), 1.0]
+
+        def steered(*args):
             pred = decode(*args)
             v = pred[:, -head.config.action_horizon :]
-            clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
-            scale = self.post(np.ones_like(clean)) - self.post(np.zeros_like(clean))
-            grad = torch.as_tensor((self.guide(self.post(clean)) * scale).clip(-clip, clip), dtype=v.dtype, device=v.device)
-            v[:, : grad.shape[0], : grad.shape[1]] -= grad
+            if self.guide is not None:
+                clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
+                scale = self.post(np.ones_like(clean)) - self.post(np.zeros_like(clean))
+                grad = torch.as_tensor((self.guide(self.post(clean)) * scale).clip(-clip, clip), dtype=v.dtype, device=v.device)
+                v[:, : grad.shape[0], : grad.shape[1]] -= grad
+            if self.correct is not None:
+                clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
+                real = self.post(clean)
+                scale = self.post(np.ones_like(clean)) - self.post(np.zeros_like(clean))
+                correction = self.correction(real, scale, v[0, : len(real), : real.shape[1]].float().cpu().numpy(), seen["t"], rising=True)
+                v[0, : len(correction), :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
+            if self.project is not None:
+                dt = schedule[seen["step"] + 1] - schedule[seen["step"]]
+                noisy = (seen["x"] + dt * v).float().cpu().numpy()
+                offset = self.post(np.zeros_like(noisy))
+                scale = self.post(np.ones_like(noisy)) - offset
+                correction = self.projection(offset + scale * noisy[0, : len(offset), : offset.shape[1]], scale, dt)
+                v[0, : len(correction), :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             return pred
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.action_decoder.forward = recorded, guided
-        try:
+        with self.guiding((head.action_encoder, "forward", recorded), (head.action_decoder, "forward", steered)):
             action, _ = self.policy.get_action(self.batch(observation), {"session_ids": ["default"]})
-        finally:
-            head.action_encoder.forward, head.action_decoder.forward = encode, decode
         return np.concatenate([action[f"action.{key}"] for key in self.action_keys], axis=-1)[0].astype(np.float32)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

@@ -5,7 +5,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from world_model import Encoder, WorldModel
+from world_model import Encoder, WorldModel, default_device
 
 IMAGES = ("agentview_image", "robot0_eye_in_hand_image")
 KEYS = (*IMAGES, "state", "action")
@@ -41,7 +41,7 @@ def main():
     parser.add_argument("--eval-every", type=int, default=1000)
     args = parser.parse_args()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    device = default_device()
 
     episodes = load(args.data)
     held = max(1, len(episodes) // 20)
@@ -73,7 +73,6 @@ def main():
                 test_loss = objective(model, *sample(test, test_starts, args.batch_size, encoder, mean, std, args.history, device))
             print(f"iteration {iteration} train {loss.item():.4f} test {test_loss.item():.4f}", flush=True)
             torch.save({"model": model.state_dict(), "state_mean": mean.cpu(), "state_std": std.cpu(), "state_dim": states.shape[1], "action_dim": train[0]["action"].shape[1]}, out)
-
 
 if __name__ == "__main__":
     main()

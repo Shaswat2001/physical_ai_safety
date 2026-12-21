@@ -23,7 +23,7 @@ class NSC(RunHooks):
         obstacles = ground_truth(observation)
         if step == 0:
             self.corrector = NoiseCorrector(None, **self.params) if obstacles else None
-            self.model.corrector = self.corrector
+            self.model.rectify = self.corrector
             self.lowest, self.collided = np.inf, False
             print(f"episode {episode}: obstacles={len(obstacles)}")
         if self.corrector:
@@ -60,10 +60,10 @@ def main():
     from harness import repro
 
     folder, target = repro.SERVICES[args.model][:2]
-    sys.path.insert(0, str(root / folder))
+    sys.path[:0] = [str(root / folder), str(root / "models/common")]
     module, name = target.split(":")
     model_class = getattr(importlib.import_module(module), name)
-    if not hasattr(model_class, "flow"):
+    if not hasattr(model_class, "denoiser"):
         parser.error(f"{args.model} has no differentiable flow")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
     hooks = [NSC(model, args.margin, args.horizon, delta=args.delta, budget=args.budget)]

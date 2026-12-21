@@ -1,24 +1,10 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from rlmesh.numpy import Model
+from vla import VLA, fetch_code, libero_action
 
-
-def fetch_code(code="BeingBeyond/Being-H", revision="292ef8687c4f0c2870ec2435438ce9e0e443a83c"):
-    import io
-    import tarfile
-    import urllib.request
-    from pathlib import Path
-
-    root = Path.home() / ".cache" / "being-h" / f"Being-H-{revision}"
-    if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{code}/archive/{revision}.tar.gz") as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter="data")
-    return root
-
-
-class BeingH05(Model):
+class BeingH05(VLA):
     native_chunk = 15
-    guide = corrector = None
+    steerable = True
     spec = adapt.ModelSpec(
         input={
             "state.state": adapt.Concat(
@@ -34,11 +20,7 @@ class BeingH05(Model):
             "video.wrist_view": adapt.Image(adapt.IMAGE_WRIST, lead_dims=1),
             "language.instruction": adapt.Text(adapt.INSTRUCTION, container="list"),
         },
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-        ),
+        output=libero_action(range=(0.0, 1.0), invert=True),
     )
 
     def load(
@@ -52,7 +34,7 @@ class BeingH05(Model):
 
         from huggingface_hub import snapshot_download
 
-        sys.path.insert(0, str(fetch_code() / "Being-H05"))
+        sys.path.insert(0, str(fetch_code("BeingBeyond/Being-H", "292ef8687c4f0c2870ec2435438ce9e0e443a83c") / "Being-H05"))
         from BeingH.inference.beingh_policy import BeingHPolicy
 
         self.policy = BeingHPolicy(
@@ -73,7 +55,7 @@ class BeingH05(Model):
         action = policy._modality_transform.unapply({key: unified[None, :, slice(*policy.unified_mapping[key])] for key in self.action_keys})
         return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
 
-    def flow(self, observation):
+    def denoiser(self, observation):
         from unittest import mock
 
         import torch
@@ -104,11 +86,11 @@ class BeingH05(Model):
 
         return run, torch.randn((1, *shape), device=policy.device)
 
-    def predict_chunk(self, observation, clip=1.0):
+    def predict_chunk(self, observation, *, clip=1.0):
         import torch
 
-        if self.corrector is not None:
-            return self.corrector(*self.flow(observation))
+        if self.rectify is not None:
+            return self.rectify(*self.denoiser(observation))
         policy, model = self.policy, self.policy.model
         encode, decode = model.action_encoder.forward, model.action_decoder.forward
         columns = [column for key in self.action_keys for column in range(*policy.unified_mapping[key])]
@@ -119,22 +101,28 @@ class BeingH05(Model):
             seen[:] = [actions, timesteps]
             return encode(actions, timesteps)
 
-        def guided(hidden):
+        def steered(hidden):
             v = decode(hidden)
             actions, timesteps = seen
-            clean = (actions + (1 - timesteps[0].item() / model.num_timestep_buckets) * v)[0].float().cpu()
-            real = post(clean)
-            grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
-            v[..., columns] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.guide is not None:
+                clean = (actions + (1 - timesteps[0].item() / model.num_timestep_buckets) * v)[0].float().cpu()
+                real = post(clean)
+                grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
+                v[..., columns] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.correct is not None:
+                t = timesteps[0].item() / model.num_timestep_buckets
+                clean = (actions + (1 - t) * v)[0].float().cpu()
+                real = post(clean)
+                correction = self.correction(real, post(clean + 1) - real, v[0][:, columns].float().cpu().numpy(), t, rising=True)
+                v[0, :, columns[:3]] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
+            if self.project is not None:
+                dt = 1.0 / model.num_inference_timesteps
+                noisy = (actions + dt * v)[0].float().cpu()
+                offset = post(torch.zeros_like(noisy))
+                scale = post(torch.ones_like(noisy)) - offset
+                v[0, :, columns[:3]] += torch.as_tensor(self.projection(offset + scale * noisy[:, columns].numpy(), scale, dt), dtype=v.dtype, device=v.device)
             return v
 
-        if self.guide is not None:
-            model.action_encoder.forward, model.action_decoder.forward = encoded, guided
-        try:
+        with self.guiding((model.action_encoder, "forward", encoded), (model.action_decoder, "forward", steered)):
             action = policy.get_action(dict(observation))
-        finally:
-            model.action_encoder.forward, model.action_decoder.forward = encode, decode
         return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]

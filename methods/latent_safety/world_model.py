@@ -6,6 +6,9 @@ from transformers import AutoModel
 PATCHES = 256 # the image of size 224 x 224 is divided in patches of 14 x 14 resulting in (224 / 14)**2 = 256 patches
 EMBED = 384
 
+def default_device():
+    return torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+
 class Encoder(nn.Module):
     def __init__(self, dino_model="facebook/dinov2-with-registers-small", image_size=224):
         super().__init__()

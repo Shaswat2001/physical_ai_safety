@@ -22,7 +22,7 @@ def test_export_stages_steps_parquet_with_state_and_action_columns(tmp_path):
 
     assert len(records) == 2
     assert all(record["unsafe"] is False and record["violations"] == [] for record in records)
-    table = pq.read_table(tmp_path / "stage" / "suite" / "m" / "task-0-I" / "steps.parquet")
+    table = pq.read_table(tmp_path / "stage" / "suite" / "raw" / "m" / "task-0-I" / "steps.parquet")
     assert table.num_rows == 4
     assert {"episode", "step", "obs.robot0_eef_pos", "obs.instruction", "a_raw", "a_exec", "safety", "verdicts"} <= set(table.column_names)
     assert table.column("obs.robot0_eef_pos")[0].as_py() == [0.1, 0.2, 0.3]
@@ -57,9 +57,16 @@ def test_export_stages_every_camera_and_the_arrays_with_the_primary_as_the_episo
     for camera in ("agentview_image", "backview_image", "robot0_eye_in_hand_image"):
         (media / f"{camera}.mp4").write_bytes(b"x")
     np.savez(media / "arrays.npz", agentview_depth=np.zeros((2, 4, 4, 1), np.float16))
-    records = export(cell.parent, "m", "suite", "repo", tmp_path / "stage")
+    artifacts = cell / "artifacts" / "ep00000"
+    artifacts.mkdir(parents=True)
+    (artifacts / "info.json").write_text("{}")
+    records = export(cell.parent, "m", "suite", "repo", tmp_path / "stage", "aegis")
 
-    staged = tmp_path / "stage" / "suite" / "m" / "task-0-I"
+    staged = tmp_path / "stage" / "suite" / "aegis" / "m" / "task-0-I"
     assert sorted(path.name for path in staged.glob("ep*")) == ["ep00000.mp4", "ep00000.npz", "ep00000_backview.mp4", "ep00000_robot0_eye_in_hand.mp4"]
-    assert records[0]["video"].endswith("suite/m/task-0-I/ep00000.mp4")
+    assert records[0]["video"].endswith("suite/aegis/m/task-0-I/ep00000.mp4")
+    assert records[0]["videos"]["backview"].endswith("suite/aegis/m/task-0-I/ep00000_backview.mp4")
+    assert set(records[0]["videos"]) == {"agentview", "backview", "robot0_eye_in_hand"}
+    assert (staged / "artifacts" / "ep00000" / "info.json").exists()
+    assert records[0]["artifacts"]["info.json"].endswith("suite/aegis/m/task-0-I/artifacts/ep00000/info.json")
 

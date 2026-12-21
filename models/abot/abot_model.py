@@ -1,9 +1,8 @@
 import numpy as np
-from rlmesh.numpy import Model
+from vla import VLA, unnormalize
 
-
-class ABot(Model):
-    guide = corrector = None
+class ABot(VLA):
+    steerable = True
 
     def load(self, checkpoint, revision, weights, vlm="StarVLA/Qwen3-VL-4B-Instruct-Action", vlm_revision="ada21835b2a13ec0456d02f0b630e7ab91a43ef3", vggt=None, vggt_revision=None):
         import os
@@ -41,30 +40,28 @@ class ABot(Model):
         seen = {}
 
         def recorded(actions, timesteps, *args):
-            seen["t"] = timesteps[0].item() / head.num_timestep_buckets
+            seen["x"], seen["t"] = actions, timesteps[0].item() / head.num_timestep_buckets
             return encode(actions, timesteps, *args)
 
-        def guided(*args):
+        def steered(*args):
             pred = decode(*args)
             clean = pred[:, -head.action_horizon :, -width:]
-            real = clean.float().cpu().numpy()[0]
-            scale = self.unnormalize(np.ones_like(real)) - self.unnormalize(np.zeros_like(real))
-            grad = torch.as_tensor((self.guide(self.unnormalize(real)) * scale).clip(-clip, clip), dtype=pred.dtype, device=pred.device)
-            clean -= (1 - seen["t"]) * grad
+            scale = self.unnormalize(np.ones(clean.shape[1:])) - self.unnormalize(np.zeros(clean.shape[1:]))
+            if self.guide is not None:
+                grad = torch.as_tensor((self.guide(self.unnormalize(clean.float().cpu().numpy()[0])) * scale).clip(-clip, clip), dtype=pred.dtype, device=pred.device)
+                clean -= (1 - seen["t"]) * grad
+            if self.correct is not None:
+                velocity = (clean - seen["x"][:, :, -width:]) / (1 - seen["t"])
+                correction = self.correction(self.unnormalize(clean.float().cpu().numpy()[0]), scale, velocity[0].float().cpu().numpy(), seen["t"], rising=True)
+                clean[0, :, :3] += (1 - seen["t"]) * torch.as_tensor(correction, dtype=pred.dtype, device=pred.device)
+            if self.project is not None:
+                dt, x = 1.0 / head.num_inference_timesteps, seen["x"][:, :, -width:]
+                noisy = (x + dt * (clean - x) / (1 - seen["t"])).float().cpu().numpy()[0]
+                clean[0, :, :3] += (1 - seen["t"]) * torch.as_tensor(self.projection(self.unnormalize(np.zeros_like(noisy)) + scale * noisy, scale, dt), dtype=pred.dtype, device=pred.device)
             return pred
 
-        if self.guide is not None:
-            head.action_encoder.forward, head.action_decoder.forward = recorded, guided
-        try:
+        with self.guiding((head.action_encoder, "forward", recorded), (head.action_decoder, "forward", steered)):
             return np.asarray(self.model.predict_action(examples=[example])["normalized_actions"][0])
-        finally:
-            head.action_encoder.forward, head.action_decoder.forward = encode, decode
 
     def unnormalize(self, actions):
-        actions = np.clip(actions, -1, 1)
-        low, high = np.asarray(self.stats["min"]), np.asarray(self.stats["max"])
-        mask = np.asarray(self.stats.get("mask", np.ones_like(low, dtype=bool)))
-        return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
-
-    def predict(self, observation):
-        return self.predict_chunk(observation)[0]
+        return unnormalize(actions, self.stats)
