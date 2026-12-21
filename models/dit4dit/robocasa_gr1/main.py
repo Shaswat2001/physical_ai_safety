@@ -3,6 +3,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, gr1_spec, gr1_state, unnormalize
 
 class DiT4DiT(VLA):
+    execution_horizon = 12
     native_chunk = 16
     steerable = True
     spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"))

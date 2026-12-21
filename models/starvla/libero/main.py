@@ -5,6 +5,7 @@ from vla import libero_action
 from starvla_model import StarVLA
 
 class StarVLALibero(StarVLA):
+    execution_horizon = 8
     native_chunk = 8
     spec = adapt.ModelSpec(
         input={

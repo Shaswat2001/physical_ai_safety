@@ -22,7 +22,7 @@ class EvoDepth(VLA):
     def load(
         self,
         suite="libero_10",
-        suites=("libero_10", "libero_spatial", "libero_object", "libero_goal"),
+        horizons={"libero_10": 20, "libero_spatial": 8, "libero_object": 15, "libero_goal": 15},
         checkpoint="MINT-SJTU/EVO-Depth-LIBERO",
         revision="5da43342257e4cf98728d83ca20d36e72babab0f",
         vlm="OpenGVLab/InternVL3-1B",
@@ -42,8 +42,9 @@ class EvoDepth(VLA):
         import torch
         from huggingface_hub import snapshot_download
 
-        if suite not in suites:
-            raise ValueError(f"suite must be one of {suites}")
+        if suite not in horizons:
+            raise ValueError(f"suite must be one of {sorted(horizons)}")
+        self.execution_horizon = horizons[suite]
         code = fetch_code("MINT-SJTU/Evo-Depth", "617e3f901321573001a02ebb0e8e3ff8802122bd") / "Evo_depth"
         sys.path.insert(0, str(code / "scripts"))
         ours = sys.modules.pop("model", None)

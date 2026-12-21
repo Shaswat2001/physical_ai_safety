@@ -3,6 +3,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
 
 class SmolVLA(VLA):
+    execution_horizon = 10
     native_chunk = 50
     steerable = True
     initialize = chunk = None

@@ -3,6 +3,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
 
 class XiaomiRobotics0(VLA):
+    execution_horizon = 10
     steerable = True
     spec = adapt.ModelSpec(
         input={

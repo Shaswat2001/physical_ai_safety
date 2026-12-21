@@ -138,7 +138,7 @@ def main(argv=None, hooks=()):
     parser.add_argument("--model", default="smolvla")
     parser.add_argument("--host", default="127.0.0.1:7457")
     parser.add_argument("--episodes", type=int, default=5)
-    parser.add_argument("--execution-horizon", type=int, default=1)
+    parser.add_argument("--execution-horizon", type=int, help="Actions run per model call; defaults to the model's official setting.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--suite", help="Task suite; defaults to the env's own default suite.")
     parser.add_argument("--tasks", type=int, nargs="+")

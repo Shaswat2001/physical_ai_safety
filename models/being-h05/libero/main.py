@@ -3,6 +3,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, fetch_code, libero_action
 
 class BeingH05(VLA):
+    execution_horizon = 8
     native_chunk = 15
     steerable = True
     spec = adapt.ModelSpec(

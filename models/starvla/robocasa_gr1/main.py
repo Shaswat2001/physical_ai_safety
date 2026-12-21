@@ -15,6 +15,7 @@ def physbrain_code(code="Phys-Brain/PhysBrain-VLA", revision="ffcc6cbd11d30d6124
     return root
 
 class StarVLAGR1(StarVLA):
+    execution_horizon = 12
     native_chunk = 16
     steerable = True
     spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"))

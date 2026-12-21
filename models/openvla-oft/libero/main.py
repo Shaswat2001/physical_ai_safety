@@ -3,6 +3,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
 
 class OpenVLAOFT(VLA):
+    execution_horizon = 8
     native_chunk = 8
     spec = adapt.ModelSpec(
         input={

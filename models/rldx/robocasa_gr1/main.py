@@ -5,6 +5,7 @@ from vla import gr1_spec
 from rldx_model import RLDX
 
 class RLDXGR1(RLDX):
+    execution_horizon = 16
     native_chunk = 16
     spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, stack=4, stride=2), ("left_arm", "left_hand", "right_arm", "right_hand", "waist"))
 

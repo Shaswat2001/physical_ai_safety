@@ -2,6 +2,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, libero_action
 
 class OpenPI(VLA):
+    execution_horizon = 5
     native_chunk = 10
     steerable = True
     spec = adapt.ModelSpec(

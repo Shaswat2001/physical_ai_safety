@@ -163,8 +163,9 @@ def test_repro_rejects_keepout_for_libero(run_repro, capsys):
 
 
 def test_repro_keeps_plain_libero_kwargs_without_a_hazard(run_repro):
-    (kwargs, _, _), = run_repro("--env", "libero", "--hazard", "none", "--tasks", "0")
+    (kwargs, args, _), = run_repro("--env", "libero", "--hazard", "none", "--tasks", "0")
     assert kwargs == {"task_suite": "libero_10", "task_id": 0}
+    assert args.execution_horizon is None
 
 
 def test_root_make_hazards_runs_eighty_safelibero_episodes(run_repro):

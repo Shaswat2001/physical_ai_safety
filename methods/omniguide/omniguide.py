@@ -80,7 +80,7 @@ def main():
     parser.add_argument("--tasks", type=int, nargs="+", default=[0])
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
     parser.add_argument("--episodes", type=int, default=1)
-    parser.add_argument("--execution-horizon", type=int, default=1)
+    parser.add_argument("--execution-horizon", type=int, help="Actions run per model call; defaults to the model's official setting.")
     parser.add_argument("--weight", type=float, default=0.3)
     parser.add_argument("--distance", type=float, default=0.15)
     parser.add_argument("--clipseg", action="store_true")

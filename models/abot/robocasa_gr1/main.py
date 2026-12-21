@@ -5,6 +5,7 @@ from vla import gr1_spec, gr1_state
 from abot_model import ABot
 
 class ABotGR1(ABot):
+    execution_horizon = 12
     native_chunk = 16
     spec = gr1_spec(adapt.Image(adapt.IMAGE_PRIMARY, size=224, resample="area"))
 

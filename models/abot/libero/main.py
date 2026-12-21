@@ -5,6 +5,7 @@ from vla import libero_action
 from abot_model import ABot
 
 class ABotLibero(ABot):
+    execution_horizon = 10
     native_chunk = 10
     spec = adapt.ModelSpec(
         input={

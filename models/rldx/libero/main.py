@@ -5,6 +5,7 @@ from vla import libero_action
 from rldx_model import RLDX
 
 class RLDXLibero(RLDX):
+    execution_horizon = 8
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, stack=4, stride=2),
