@@ -1,7 +1,8 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import io
 import tarfile
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -23,8 +24,12 @@ def fetch_code(repo, revision):
 
     root = Path.home() / ".cache" / "vla-code" / f"{repo.split('/')[1]}-{revision}"
     if not root.exists():
-        with urllib.request.urlopen(f"https://github.com/{repo}/archive/{revision}.tar.gz") as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(root.parent, filter=inside)
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(f"https://github.com/{repo}/archive/{revision}.tar.gz") as response, tempfile.TemporaryDirectory(dir=root.parent) as staging:
+            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(staging, filter=inside)
+            # parallel workers race to fetch the same code; the first rename wins
+            with suppress(OSError):
+                (Path(staging) / root.name).rename(root)
     return root
 
 def libero_action(**gripper):

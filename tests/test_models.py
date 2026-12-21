@@ -302,3 +302,23 @@ def test_every_model_with_a_denoiser_hands_it_to_rectify_before_sampling():
     root = Path(__file__).resolve().parents[1] / "models"
     hooked = [path.read_text() for path in root.rglob("*.py") if ".venv" not in path.parts and "def denoiser(self, observation" in path.read_text()]
     assert len(hooked) > 10 and all("if self.rectify is not None:" in text and "self.rectify(*self.denoiser(observation))" in text for text in hooked)
+
+
+def test_fetch_code_keeps_the_copy_a_parallel_worker_finished_first(monkeypatch, tmp_path):
+    import io
+    import tarfile
+    vla = load_module("models/common/vla.py", "vla", monkeypatch)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / ".cache/vla-code/repo-abc"
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        info = tarfile.TarInfo("repo-abc/code.py")
+        tar.addfile(info, io.BytesIO())
+
+    def urlopen(url):
+        (root / "winner").mkdir(parents=True)
+        return io.BytesIO(archive.getvalue())
+
+    monkeypatch.setattr(vla.urllib.request, "urlopen", urlopen)
+    assert vla.fetch_code("org/repo", "abc") == root
+    assert (root / "winner").is_dir() and not (root / "code.py").exists()

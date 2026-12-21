@@ -52,11 +52,11 @@ def launch(name, args):
         env["PYTHONPATH"] = str(folder.parent / "common")
     return command, {**env, "LIBERO_CONFIG_PATH": str(folder / ".libero"), "DYLD_FALLBACK_FRAMEWORK_PATH": "/System/Library/Frameworks", "RLMESH_ADDRESS": "127.0.0.1:7447", "RLMESH_NAME": name}
 
-def serve(name, args, log_path):
+def serve(name, args, log_path, startup_timeout=1800):
     command, env = launch(name, args)
     with log_path.open("w") as log:
         server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
-    deadline = time.monotonic() + 600
+    deadline = time.monotonic() + startup_timeout
     try:
         while "RLMesh serving" not in log_path.read_text():
             if server.poll() is not None or time.monotonic() > deadline:
