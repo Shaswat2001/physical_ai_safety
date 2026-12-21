@@ -35,27 +35,35 @@ class RLDX(VLA):
 
         import torch
 
-        head, seen = self.policy.policy.model.action_model, {}
-        sample = head.get_action_with_features
+        model, seen = self.policy.policy.model, {}
+        head, get = model.action_model, model.get_action
+        shape = (1, head.config.action_horizon, head.action_dim)
 
-        def capture(**kwargs):
-            seen.update(kwargs)
-            return sample(**kwargs)
+        def capture(inputs=None, **kwargs):
+            seen.update(inputs or {}, **kwargs)
+            return {"action_pred": torch.zeros(shape)}
 
-        head.get_action_with_features = capture
+        model.get_action = capture
         try:
             self.policy.get_action(self.batch(observation), {"session_ids": ["default"]})
         finally:
-            head.get_action_with_features = sample
-        device, shape = seen["backbone_features"].device, (1, head.config.action_horizon, head.action_dim)
+            model.get_action = get
+        reset = seen.pop("reset_memory", None) if model.use_memory else None
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            backbone_inputs, action_inputs = model.prepare_input(seen)
+            backbone_output = model.backbone(backbone_inputs)
+            if model.use_memory:
+                backbone_output = model._apply_memory_inference(backbone_output, reset)
+            features = head._encode_features(backbone_output, action_inputs)
+        device = features.backbone_features.device
         zero = np.zeros(shape, dtype=np.float32)
         offset = self.post(zero)
         scale = torch.as_tensor(self.post(zero + 1) - offset, device=device)
         offset = torch.as_tensor(offset, device=device)
 
         def run(noise):
-            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(kwargs["dtype"])), mock.patch("torch.no_grad", nullcontext):
-                x = sample(**seen)["action_pred"]
+            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(kwargs["dtype"])), mock.patch("torch.no_grad", nullcontext), torch.autocast("cuda", dtype=torch.bfloat16):
+                x = head.get_action_with_features(features.backbone_features, features.state_features, action_inputs.embodiment_id, backbone_output, action_inputs)["action_pred"]
             return x[0, : offset.shape[0], : offset.shape[1]].float().clamp(-1, 1) * scale + offset
 
         return run, torch.randn(shape, device=device)

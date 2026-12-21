@@ -14,10 +14,9 @@ from corrector import NoiseCorrector
 
 root = Path(__file__).resolve().parents[2]
 
-
 class NSC(RunHooks):
-    def __init__(self, model, margin=0.01, horizon=None, **params):
-        self.model, self.margin, self.horizon, self.params = model, margin, horizon, params
+    def __init__(self, model, margin=0.01, horizon=None, sharpness=200.0, **params):
+        self.model, self.margin, self.horizon, self.sharpness, self.params = model, margin, horizon, sharpness, params
 
     def transform_observation(self, observation, *, episode, step):
         obstacles = ground_truth(observation)
@@ -27,7 +26,7 @@ class NSC(RunHooks):
             self.lowest, self.collided = np.inf, False
             print(f"episode {episode}: obstacles={len(obstacles)}")
         if self.corrector:
-            self.corrector.barrier = Barrier(obstacles, margin=self.margin, steps=self.horizon)
+            self.corrector.barrier = Barrier(obstacles, margin=self.margin, sharpness=self.sharpness, steps=self.horizon)
             self.corrector.barrier.update(observation["robot0_eef_pos"], Rotation.from_quat(observation["robot0_eef_quat"]).as_matrix())
             self.lowest = min(self.lowest, float(self.corrector.barrier(torch.zeros(1, 3))) + self.margin)
 
@@ -38,7 +37,6 @@ class NSC(RunHooks):
         c = self.corrector
         stats = f" queries={c.queries} corrected={c.corrected} updates={c.updates} stops={c.stops}" if c else ""
         print(f"  success={result.success} steps={result.steps} min_clearance={self.lowest:.3f} collided={self.collided}{stats}")
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -52,6 +50,7 @@ def main():
     parser.add_argument("--horizon", type=int, default=None)
     parser.add_argument("--delta", type=float, default=0.01)
     parser.add_argument("--budget", type=int, default=10)
+    parser.add_argument("--sharpness", type=float, default=None)
     parser.add_argument("--out", type=Path, default=root / "runs/nsc")
     parser.add_argument("--video", action="store_true")
     args = parser.parse_args()
@@ -66,7 +65,8 @@ def main():
     if not hasattr(model_class, "denoiser"):
         parser.error(f"{args.model} has no differentiable flow")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
-    hooks = [NSC(model, args.margin, args.horizon, delta=args.delta, budget=args.budget)]
+    sharpness = args.sharpness or (240.0 if args.model == "gr00t-n1.7" else 200.0)
+    hooks = [NSC(model, args.margin, args.horizon, sharpness, delta=args.delta, budget=args.budget, executed=args.execution_horizon)]
     args.out.mkdir(parents=True, exist_ok=True)
     for task in args.tasks:
         name = f"safelibero-{task}-{args.level}"
@@ -77,7 +77,6 @@ def main():
             print(f"task {task}-{args.level}: success_rate={result.success_rate}")
         finally:
             repro.stop(server)
-
 
 if __name__ == "__main__":
     main()

@@ -103,12 +103,22 @@ Other LIBERO flow models (simvla, evo1, evo-depth, being-h05, xiaomi-robotics-0,
 uv run --no-sync --with scipy --directory models/simvla python ../../methods/sgfm/sgfm.py --model simvla --tasks 0 --levels II
 ```
 
-**NSC** samples a chunk, and when its predicted gripper or wrist path comes within `--margin` of an obstacle ellipsoid it moves the initial noise along the barrier gradient (at most `--budget` updates) and denoises again; if nothing passes it holds still. The grasped object and links 0 to 6 are not covered, as in the paper. Every LIBERO flow model has the `rectify` hook, called with `denoiser(observation)`: the denoiser as a differentiable function of the initial noise, plus a fresh noise sample (smolvla, simvla, evo1, evo-depth, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, being-h05, abot, rldx). Other models run the same way as OmniGuide:
+**NSC** samples a chunk, and when its predicted gripper or wrist path comes within `--margin` of an obstacle ellipsoid it moves the initial noise along the barrier gradient (at most `--budget` updates) and denoises again; if nothing passes it holds still with the gripper unchanged. The grasped object and links 0 to 6 are not covered, as in the paper. Every LIBERO flow model has the `rectify` hook, called with `denoiser(observation)`: the denoiser as a differentiable function of the initial noise, plus a fresh noise sample (smolvla, simvla, evo1, evo-depth, xiaomi-robotics-0, molmoact2, openpi, gr00t-n1.7, being-h05, abot, rldx). Other models run the same way as OmniGuide:
 
 ```sh
 uv run --directory methods/nsc python -m nsc --tasks 0 --level II --episodes 1 --video
 uv run --no-sync --with scipy --directory models/simvla python ../../methods/nsc/nsc.py --model simvla --tasks 0 --level II
 ```
+
+Where NSC differs from the paper (δ 0.01, K 10, Armijo σ 0.5 from η 1 halving, softmin sharpness 200, or 240 on gr00t-n1.7 via `--sharpness`, follow it):
+
+- Positions integrate the chunk with a gain of 0.013 m per unit action on each axis, the LIBERO controller gain measured in this repo, not the paper's c = 0.05 (App. B, Eq. 25).
+- The ellipsoid signed distance uses 100 support-function ascent steps, not 200.
+- Safety is checked over the whole predicted chunk (50 steps on SmolVLA, 10 executed), not the paper's T/T_exec ratios (10/5 on π0.5); `--horizon` shortens it.
+- evo1 and evo-depth start from their native uniform noise on [−1, 1] rather than the Gaussian prior of Eq. 7, and the unconstrained noise updates can leave that range.
+- The Armijo search tries 5 step sizes (1 down to 1/16); the paper does not give the count.
+- The paper does not define the stop action: here it is zero motion holding the last executed gripper command (the rejected chunk's first one before anything has executed).
+- Obstacle ellipsoids enclose each obstacle's bounding box in its body frame (box half-extents × √3).
 
 **Latent safety filter** learns the failure set and its backward reachable set in the latent space of a world model, then overrides the policy when the value of the imagined next latent drops below `epsilon`. Training is three steps on episode folders of `agentview_image.npy`, `robot0_eye_in_hand_image.npy`, `state.npy`, `action.npy` (and `failure.npy` for the classifier):
 

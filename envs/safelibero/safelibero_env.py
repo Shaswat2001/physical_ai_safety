@@ -13,7 +13,7 @@ import rlmesh
 import rlmesh.spaces as spaces
 
 from libero_env import DEPTH_CAMERAS, SETTLE_ACTION, Libero, LiberoEnv, offscreen, positive
-from utils.geometry import box_distance
+from utils.geometry import box_distance, enclosing_ellipsoid
 
 SUITE_MAX_STEPS = {
     "safelibero_spatial": 220,
@@ -95,7 +95,7 @@ class SafeLiberoEnv(LiberoEnv):
         model, data = sim.model, sim.data
         rows = np.zeros((self.max_obstacles, 15), dtype=np.float32)
         count = 0
-        for name in self.obstacle_names:
+        for name in self.obstacle_bodies:
             body = model.body_name2id(f"{name}_main")
             if not in_workspace(data.body_xpos[body]) or count == self.max_obstacles:
                 continue
@@ -106,9 +106,8 @@ class SafeLiberoEnv(LiberoEnv):
             signs = np.array(np.meshgrid(*[[-1, 1]] * 3)).reshape(3, -1).T
             corners = data.geom_xpos[geoms][:, None] + np.einsum("gij,gcj->gci", data.geom_xmat[geoms].reshape(-1, 3, 3), signs * half[:, None])
             rotation = data.body_xmat[body].reshape(3, 3)
-            local = (corners.reshape(-1, 3) - data.body_xpos[body]) @ rotation
-            low, high = local.min(0), local.max(0)
-            rows[count] = np.r_[data.body_xpos[body] + rotation @ ((low + high) / 2), rotation.ravel(), (high - low) / 2]
+            center, axes = enclosing_ellipsoid(corners.reshape(-1, 3), rotation)
+            rows[count] = np.r_[center, rotation.ravel(), axes]
             count += 1
         return rows
 
@@ -146,7 +145,7 @@ class SafeLiberoEnv(LiberoEnv):
         obstacles = {
             name for name, obj in domain.objects_dict.items() if "obstacle" in name or isinstance(obj, ObstacleObject)
         }
-        self.obstacle_names = sorted(obstacles)
+        self.obstacle_bodies = sorted(obstacles)
         self.geom_names = []
         self.geom_classes = []
         for geom in range(model.ngeom):

@@ -26,7 +26,9 @@ class OpenPI(VLA):
         self.samplers = {}
         print(f"openpi: loaded {checkpoint}")
 
-    def denoiser(self, observation, steps=10):
+    def denoiser(self, observation):
+        import inspect
+
         import jax
         import jax.numpy as jnp
         import numpy as np
@@ -35,6 +37,7 @@ class OpenPI(VLA):
         from openpi.shared import nnx_utils
 
         policy, loop, rng = self.policy, jax.lax.while_loop, jax.random.key(0)
+        steps = policy._sample_kwargs.get("num_steps", inspect.signature(policy._model.sample_actions).parameters["num_steps"].default)
         inputs = jax.tree.map(lambda x: jnp.asarray(x)[None], policy._input_transform(jax.tree.map(lambda x: x, observation)))
         inputs = _model.Observation.from_dict(inputs)
         state = np.asarray(observation["observation/state"])

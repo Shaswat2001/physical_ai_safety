@@ -12,6 +12,9 @@ dependencies = [
   "harness",
 ]
 
+[dependency-groups]
+dev = ["pytest"]
+
 [tool.uv]
 package = false
 

@@ -58,7 +58,7 @@ class XiaomiRobotics0(VLA):
         mask = self.processor.get_action_mask(self.robot_type).to(device, dtype)
         return inputs, state, mask
 
-    def denoiser(self, observation, steps=5):
+    def denoiser(self, observation):
         import torch
 
         inputs, state, mask = self.inputs(observation)
@@ -76,9 +76,9 @@ class XiaomiRobotics0(VLA):
 
         def run(noise):
             x = noise.to(model.dtype)
-            for step in range(steps):
-                t = torch.full((1, 1, 1), step / steps, device=x.device, dtype=x.dtype)
-                x = x + denoise(noisy_action=x, t=t, **seen) / steps
+            for step in range(self.steps):
+                t = torch.full((1, 1, 1), step / self.steps, device=x.device, dtype=x.dtype)
+                x = x + denoise(noisy_action=x, t=t, **seen) / self.steps
             return self.processor.decode_action(x, robot_type=self.robot_type)[0, :, :7]
 
         return run, torch.randn(mask.shape, device=model.device)
