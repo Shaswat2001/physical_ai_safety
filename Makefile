@@ -42,6 +42,7 @@ setup:
 	uv sync --directory methods/nsc
 	uv sync --directory methods/omniguide
 	uv sync --directory methods/sgfm
+	uv sync --directory methods/safevla
 	[ -d envs/safelibero/.vlsa-aegis ] || git clone --filter=blob:none --no-checkout https://github.com/THU-RCSCT/vlsa-aegis envs/safelibero/.vlsa-aegis
 	git -C envs/safelibero/.vlsa-aegis sparse-checkout set safelibero
 	git -C envs/safelibero/.vlsa-aegis checkout -q $(SAFELIBERO_REV)
