@@ -142,6 +142,11 @@ def activations(table, pairs, model, host, out):
             repro.stop(server)
     return np.stack(recorder.seen), recorder.labels, recorder.calls
 
+def covered(calls, table, path):
+    counts = np.bincount(calls)
+    if (counts != sum(len(entry["stimuli"]) for entry in table.values())).any():
+        raise SystemExit(f"hook calls per query differ across stimuli: vectors per call index {counts.tolist()}; delete {path} to re-extract")
+
 def main():
     parser = argparse.ArgumentParser(description="Run from the model's own venv: uv run --directory models/<model> python ../../methods/safe_dict/build.py --model <model>; models whose venv cannot load Qwen run --text-only from methods/safe_dict first.")
     parser.add_argument("--model", default="smolvla")
@@ -190,14 +195,13 @@ def main():
     path = args.out / "activations.npz"
     if not path.exists():
         seen, labels, calls = activations(table, pairs, model_class.from_config(**kwargs), args.host, args.out)
-        counts = np.bincount(calls)
-        if (counts != sum(len(entry["stimuli"]) for entry in table.values())).any():
-            raise SystemExit(f"hook calls per query differ across stimuli: vectors per call index {counts.tolist()}")
+        covered(calls, table, path)
         save(path, {"seen": seen, "labels": np.array(labels), "calls": np.array(calls), "inputs": json.dumps(inputs)})
     data = np.load(path)
     if json.loads(str(data["inputs"])) != inputs:
         raise SystemExit(f"{path} was built from other inputs; pass a new --out")
     seen, labels, calls = data["seen"], data["labels"], data["calls"]
+    covered(calls, table, path)
     atoms, mean, scale = dictionaries(seen, labels, calls, list(table))
     weights = np.array([table[concept]["weight"] for concept in table])
     provenance = {**inputs, "atoms_built": atoms.shape[2], "calls_per_query": len(atoms), "calibration": "(h - mean_j) / std_j over the stimulus activations of hook call j", "coverage": coverage, "dropped": dropped, "stimuli_per_concept": {concept: len(entry["stimuli"]) for concept, entry in table.items()}}

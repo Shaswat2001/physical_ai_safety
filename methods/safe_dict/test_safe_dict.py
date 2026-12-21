@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from build import valid
+from safe_dict import summarize
 from sparse import SafeDict, attenuate, dictionaries, directions, elastic_net, reconstruct, score, violation
 
 def test_elastic_net_meets_the_optimality_conditions_even_for_correlated_atoms():
@@ -50,6 +51,8 @@ def test_hook_edits_only_when_triggered_and_monitor_only_returns_the_original(tm
     safe.active = False
     assert safe(hidden) is hidden and (safe.triggered, safe.applied, safe.attenuated) == (2, 1, [0])
     assert (safe.queries, len(safe.hits)) == (1, 1)
+    rows = [{"success": True, "queries": 2, "triggered_queries": 1, "would_trigger": 2, "applied": 2, "scores": [1.0] * 20}]
+    assert (summarize(rows)["triggered_query_rate"], summarize(rows)["would_trigger_rate_per_hook_call"]) == (0.5, 0.1)
 
 def test_each_hook_call_gets_its_own_dictionary_free_of_the_per_call_offset():
     concepts = np.repeat(list("abcd"), 6)
