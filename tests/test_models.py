@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
@@ -274,8 +275,6 @@ def test_vla_projection_converts_translation_correction_to_model_velocity(monkey
 
 
 def test_vla_correction_moves_clean_estimate_as_acg_assumes_in_both_time_conventions(monkeypatch):
-    from pathlib import Path
-
     vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
     rng = np.random.default_rng()
     x, v, c, scale, offset = rng.normal(size=(5, 4, 7))
@@ -293,7 +292,6 @@ def test_vla_correction_moves_clean_estimate_as_acg_assumes_in_both_time_convent
 
 def test_predict_chunk_takes_no_second_positional_so_rlmesh_horizon_never_lands_in_clip():
     import ast
-    from pathlib import Path
 
     root = Path(__file__).resolve().parents[1] / "models"
     defs = [node for path in root.rglob("*.py") if ".venv" not in path.parts for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.FunctionDef) and node.name == "predict_chunk"]

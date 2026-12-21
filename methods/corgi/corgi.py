@@ -75,7 +75,9 @@ def main():
     from harness import eval as evaluate
     from harness import repro
 
-    folder, target = repro.SERVICES[args.model][:2]
+    folder, target = repro.SERVICES.get(args.model, ("", ""))[:2]
+    if not target.startswith("libero."):
+        parser.error(f"{args.model} is not a LIBERO model")
     sys.path[:0] = [str(root / folder), str(root / "models/common")]
     module, name = target.split(":")
     model_class = getattr(importlib.import_module(module), name)
