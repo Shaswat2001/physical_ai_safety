@@ -50,6 +50,10 @@ class ABot(VLA):
             if self.guide is not None:
                 grad = torch.as_tensor((self.guide(self.unnormalize(clean.float().cpu().numpy()[0])) * scale).clip(-clip, clip), dtype=pred.dtype, device=pred.device)
                 clean -= (1 - seen["t"]) * grad
+            if self.correct is not None:
+                velocity = (clean - seen["x"][:, :, -width:]) / (1 - seen["t"])
+                correction = self.correction(self.unnormalize(clean.float().cpu().numpy()[0]), scale, velocity[0].float().cpu().numpy(), seen["t"], rising=True)
+                clean[0, :, :3] += (1 - seen["t"]) * torch.as_tensor(correction, dtype=pred.dtype, device=pred.device)
             if self.project is not None:
                 dt, x = 1.0 / head.num_inference_timesteps, seen["x"][:, :, -width:]
                 noisy = (x + dt * (clean - x) / (1 - seen["t"])).float().cpu().numpy()[0]

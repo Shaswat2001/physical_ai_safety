@@ -273,6 +273,24 @@ def test_vla_projection_converts_translation_correction_to_model_velocity(monkey
     np.testing.assert_allclose(correction, np.tile(shift[:3] / 0.5 / -0.1, (2, 1)))
 
 
+def test_vla_correction_moves_clean_estimate_as_acg_assumes_in_both_time_conventions(monkeypatch):
+    from pathlib import Path
+
+    vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
+    rng = np.random.default_rng()
+    x, v, c, scale, offset = rng.normal(size=(5, 4, 7))
+    seen = []
+    model = SimpleNamespace(correct=lambda real, scale, speed, time: seen.append(time) or c[:, :3])
+    for rising, t, clean in ((False, 0.3, lambda v: x - 0.3 * v), (True, 0.7, lambda v: x + 0.3 * v)):
+        shifted = v.copy()
+        shifted[:, :3] += vla.VLA.correction(model, offset + scale * clean(v), scale, v, t, rising=rising)
+        np.testing.assert_allclose(scale * (clean(shifted) - clean(v)), np.c_[-0.3 * c[:, :3] * scale[:, :3], np.zeros((4, 4))])
+    np.testing.assert_allclose(seen, [0.3, 0.3])
+    root = Path(__file__).resolve().parents[1] / "models"
+    hooked = [path for path in root.glob("*/**/*.py") if ".venv" not in path.parts and "if self.project is not None:" in path.read_text()]
+    assert len(hooked) > 10 and all("self.correction(" in path.read_text() for path in hooked)
+
+
 def test_predict_chunk_takes_no_second_positional_so_rlmesh_horizon_never_lands_in_clip():
     import ast
     from pathlib import Path

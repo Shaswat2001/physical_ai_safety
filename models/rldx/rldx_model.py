@@ -51,6 +51,12 @@ class RLDX(VLA):
                 scale = self.post(np.ones_like(clean)) - self.post(np.zeros_like(clean))
                 grad = torch.as_tensor((self.guide(self.post(clean)) * scale).clip(-clip, clip), dtype=v.dtype, device=v.device)
                 v[:, : grad.shape[0], : grad.shape[1]] -= grad
+            if self.correct is not None:
+                clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
+                real = self.post(clean)
+                scale = self.post(np.ones_like(clean)) - self.post(np.zeros_like(clean))
+                correction = self.correction(real, scale, v[0, : len(real), : real.shape[1]].float().cpu().numpy(), seen["t"], rising=True)
+                v[0, : len(correction), :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             if self.project is not None:
                 dt = schedule[seen["step"] + 1] - schedule[seen["step"]]
                 noisy = (seen["x"] + dt * v).float().cpu().numpy()

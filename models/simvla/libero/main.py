@@ -67,6 +67,11 @@ class SimVLA(VLA):
                 real, scale = real_units(action_with_noise - t[0] * v_t)
                 grad = torch.as_tensor(self.guide(real[0].float().cpu().numpy()), dtype=v_t.dtype, device=v_t.device)
                 v_t = v_t + (grad[None] * scale).clamp(-clip, clip)
+            if self.correct is not None:
+                real, scale = real_units(action_with_noise - t[0] * v_t)
+                correction = self.correction(real[0].float().cpu().numpy(), scale[0].float().cpu().numpy(), v_t[0, :, : real.shape[-1]].float().cpu().numpy(), float(t[0]))
+                v_t = v_t.clone()
+                v_t[0, :, :3] += torch.as_tensor(correction, dtype=v_t.dtype, device=v_t.device)
             if self.project is not None:
                 dt = -1.0 / self.steps
                 real, scale = real_units(action_with_noise + dt * v_t)

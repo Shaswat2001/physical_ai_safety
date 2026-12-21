@@ -116,7 +116,7 @@ class SmolVLA(VLA):
                 v_t[..., :width] += (grad[None] * scale).clamp(-clip, clip)
             if self.correct is not None:
                 real, scale = real_units(x_t - timestep[0] * v_t)
-                correction = self.correct(real[0].cpu().numpy(), scale[0].cpu().numpy(), float(v_t[0, :, :width].norm()), float(timestep[0]))
+                correction = self.correction(real[0].cpu().numpy(), scale[0].cpu().numpy(), v_t[0, :, :width].float().cpu().numpy(), float(timestep[0]))
                 v_t[0, :, :3] += torch.as_tensor(correction, dtype=v_t.dtype, device=v_t.device)
             if self.project is not None:
                 dt = -1.0 / self.policy.config.num_steps

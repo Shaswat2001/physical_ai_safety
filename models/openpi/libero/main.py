@@ -27,7 +27,7 @@ class OpenPI(VLA):
         print(f"openpi: loaded {checkpoint}")
 
     def predict_chunk(self, observation, *, clip=1.0):
-        if self.guide is None and self.project is None:
+        if self.guide is None and self.project is None and self.correct is None:
             return self.policy.infer(observation)["actions"]
         import jax
         import numpy as np
@@ -52,6 +52,12 @@ class OpenPI(VLA):
             delta[0, :, :3] = self.projection(real, post(noisy[0] + 1) - real, 1.0)
             return delta
 
+        def corrected(clean, velocity, time):
+            real = post(clean[0])
+            delta = np.zeros_like(clean)
+            delta[0, :, :3] = self.correction(real, post(clean[0] + 1) - real, velocity[0, :, : real.shape[-1]], float(time))
+            return delta
+
         def guided_loop(cond, step, carry):
             def body(carry):
                 x_t, time = carry
@@ -60,13 +66,16 @@ class OpenPI(VLA):
                 if self.guide is not None:
                     clean = x_t - time * (x_next - x_t) / dt
                     x_next = x_next + dt * jax.pure_callback(guided, jax.ShapeDtypeStruct(x_t.shape, x_t.dtype), clean)
+                if self.correct is not None:
+                    velocity = (x_next - x_t) / dt
+                    x_next = x_next + dt * jax.pure_callback(corrected, jax.ShapeDtypeStruct(x_t.shape, x_t.dtype), x_t - time * velocity, velocity, time)
                 if self.project is not None:
                     x_next = x_next + jax.pure_callback(projected, jax.ShapeDtypeStruct(x_t.shape, x_t.dtype), x_next)
                 return x_next, time_next
 
             return loop(cond, body, carry)
 
-        key = (clip, self.guide is not None, self.project is not None)
+        key = (clip, self.guide is not None, self.project is not None, self.correct is not None)
         if key not in self.samplers:
             self.samplers[key] = nnx_utils.module_jit(policy._model.sample_actions)
         with self.guiding((jax.lax, "while_loop", guided_loop), (policy, "_sample_actions", self.samplers[key])):

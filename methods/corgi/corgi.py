@@ -69,6 +69,7 @@ def main():
     parser.add_argument("--out", type=Path, default=root / "runs/corgi")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--tli", type=Path)
+    parser.add_argument("--vlm-device")
     args = parser.parse_args()
     sys.path.insert(0, str(root))
     from harness import eval as evaluate
@@ -87,7 +88,7 @@ def main():
         from tli import TLI
 
         model.initialize = TLI(model, args.tli, executed=args.execution_horizon)
-    hooks = [CoRGI(model, ObjectNamer(), Grounder(), args.bddl, horizon=args.execution_horizon, margin=args.margin)]
+    hooks = [CoRGI(model, ObjectNamer(device=args.vlm_device), Grounder(), args.bddl, horizon=args.execution_horizon, margin=args.margin)]
     args.out.mkdir(parents=True, exist_ok=True)
     for task in args.tasks:
         for level in args.levels:

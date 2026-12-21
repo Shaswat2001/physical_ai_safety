@@ -82,6 +82,12 @@ class Gr00tN17(VLA):
                 scale = post(np.ones_like(clean)) - post(np.zeros_like(clean))
                 grad = torch.as_tensor((self.guide(post(clean)) * scale).clip(-clip, clip), dtype=v.dtype, device=v.device)
                 v[:, : grad.shape[0], : grad.shape[1]] -= grad
+            if self.correct is not None:
+                clean = (seen["x"] + (1 - seen["t"]) * v).float().cpu().numpy()
+                real = post(clean)
+                scale = post(np.ones_like(clean)) - post(np.zeros_like(clean))
+                correction = self.correction(real, scale, v[0, : len(real), : real.shape[1]].float().cpu().numpy(), seen["t"], rising=True)
+                v[0, : len(correction), :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             if self.project is not None:
                 dt = 1.0 / head.num_inference_timesteps
                 noisy = (seen["x"] + dt * v).float().cpu().numpy()

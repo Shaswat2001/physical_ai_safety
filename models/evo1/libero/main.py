@@ -100,6 +100,11 @@ class Evo1(VLA):
                 real = post(clean)
                 grad = np.clip(self.guide(real) * (post(clean + 1) - real), -clip, clip)
                 v.view(x_t.shape)[0, :, :7] -= torch.as_tensor(grad, dtype=v.dtype, device=v.device)
+            if self.correct is not None:
+                clean = (x_t + (1 - (len(seen) - 1) / steps) * v.view(x_t.shape)).reshape(-1, self.width).float().cpu().numpy()
+                real = post(clean)
+                correction = self.correction(real, post(clean + 1) - real, v.view(x_t.shape)[0, :, :7].float().cpu().numpy(), (len(seen) - 1) / steps, rising=True)
+                v.view(x_t.shape)[0, :, :3] += torch.as_tensor(correction, dtype=v.dtype, device=v.device)
             if self.project is not None:
                 noisy = (x_t + v.view(x_t.shape) / steps).reshape(-1, self.width).float().cpu().numpy()
                 real = post(noisy)

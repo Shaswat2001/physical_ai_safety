@@ -67,6 +67,10 @@ class VLA(Model):
         real, scale = np.asarray(real, dtype=np.float64), np.asarray(scale, dtype=np.float64)
         return (self.project(real) - real)[:, :3] / scale[:, :3] / dt
 
+    def correction(self, real, scale, velocity, time, rising=False):
+        shift = np.asarray(self.correct(real, scale, float(np.linalg.norm(velocity)), 1 - time if rising else time))
+        return -shift if rising else shift
+
     @contextmanager
     def guiding(self, *patches):
         if self.guide is None and self.project is None and self.correct is None:
