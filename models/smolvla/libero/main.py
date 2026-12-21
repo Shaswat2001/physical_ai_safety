@@ -51,6 +51,14 @@ class SmolVLA(VLA):
         batch["task"] = observation["instruction"]
         return self.preprocess(batch)
 
+    def decoding(self, batch):
+        import torch
+        from lerobot.utils.constants import OBS_LANGUAGE_ATTENTION_MASK
+
+        words = batch[OBS_LANGUAGE_ATTENTION_MASK][0]
+        layer = self.policy.model.vlm_with_expert.get_vlm_model().text_model.layers[-1]
+        return layer.input_layernorm, torch.nonzero(words)[:, 0] - len(words) - 1
+
     def context(self, observation):
         import torch
         from lerobot.policies.smolvla.modeling_smolvla import make_att_2d_masks
@@ -60,14 +68,15 @@ class SmolVLA(VLA):
         images, masks = policy.prepare_images(batch)
         tokens, language = batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK]
         embeddings, pad, attention = model.embed_prefix(images, masks, tokens, language, state=policy.prepare_state(batch))
-        (hidden, _), cache = model.vlm_with_expert.forward(
-            attention_mask=make_att_2d_masks(pad, attention),
-            position_ids=torch.cumsum(pad, dim=1) - 1,
-            past_key_values=None,
-            inputs_embeds=[embeddings, None],
-            use_cache=model.config.use_cache,
-            fill_kv_cache=True,
-        )
+        with self.intervening(*self.decoding(batch)):
+            (hidden, _), cache = model.vlm_with_expert.forward(
+                attention_mask=make_att_2d_masks(pad, attention),
+                position_ids=torch.cumsum(pad, dim=1) - 1,
+                past_key_values=None,
+                inputs_embeds=[embeddings, None],
+                use_cache=model.config.use_cache,
+                fill_kv_cache=True,
+            )
         size = (hidden.shape[1] - tokens.shape[1] - 1) // len(images)
         cameras = [hidden[0, i * size : (i + 1) * size].mean(0) for i in range(len(images))]
         words, weights = hidden[0, len(images) * size : len(images) * size + tokens.shape[1]], language[0, :, None].float()
@@ -139,7 +148,7 @@ class SmolVLA(VLA):
                 v_t[0, :, :3] += torch.as_tensor(self.projection(real[0].cpu().numpy(), scale[0].cpu().numpy(), dt), dtype=v_t.dtype, device=v_t.device)
             return v_t
 
-        with self.guiding((model, "denoise_step", steered)), torch.no_grad():
+        with self.guiding((model, "denoise_step", steered)), self.intervening(*self.decoding(batch)), torch.no_grad():
             chunk = self.policy.predict_action_chunk(batch, noise=noise)
         self.chunk = self.postprocess(chunk)[0].cpu().numpy()
         return self.chunk

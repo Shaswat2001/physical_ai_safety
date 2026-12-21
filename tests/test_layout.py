@@ -49,6 +49,7 @@ def test_uv_projects_and_rlmesh_pins():
         "methods/omniguide": "~=3.11.0",
         "methods/nsc": "~=3.11.0",
         "methods/sgfm": "~=3.11.0",
+        "methods/safe_dict": "~=3.11.0",
         "methods/latent_safety": "~=3.11.0",
         "methods/vgps": "~=3.11.0",
         "models/openvla": "~=3.10.0",

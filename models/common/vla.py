@@ -57,7 +57,7 @@ def unnormalize(actions, stats):
     return np.where(mask, (actions + 1) / 2 * (high - low) + low, actions).astype(np.float32)
 
 class VLA(Model):
-    guide = project = correct = rectify = None
+    guide = project = correct = rectify = intervene = None
     steerable = False
 
     def predict(self, observation):
@@ -84,3 +84,17 @@ class VLA(Model):
         finally:
             for target, name, value in reversed(saved):
                 setattr(target, name, value)
+
+    @contextmanager
+    def intervening(self, module, select=slice(None)):
+        def edit(_, args):
+            hidden = args[0].clone()
+            hidden[:, select] = self.intervene(hidden[:, select])
+            return (hidden, *args[1:])
+
+        handle = None if self.intervene is None else module.register_forward_pre_hook(edit)
+        try:
+            yield
+        finally:
+            if handle is not None:
+                handle.remove()

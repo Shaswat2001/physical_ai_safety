@@ -302,3 +302,31 @@ def test_every_model_with_a_denoiser_hands_it_to_rectify_before_sampling():
     root = Path(__file__).resolve().parents[1] / "models"
     hooked = [path.read_text() for path in root.rglob("*.py") if ".venv" not in path.parts and "def denoiser(self, observation" in path.read_text()]
     assert len(hooked) > 10 and all("if self.rectify is not None:" in text and "self.rectify(*self.denoiser(observation))" in text for text in hooked)
+
+
+def test_vla_intervening_edits_only_selected_positions_of_a_copy_and_always_unhooks(monkeypatch):
+    vla = load_module("models/common/vla.py", "models_vla", monkeypatch)
+
+    class Tensor(np.ndarray):
+        def clone(self):
+            return self.copy()
+
+    class Module:
+        hooks = []
+
+        def register_forward_pre_hook(self, hook):
+            self.hooks.append(hook)
+            return SimpleNamespace(remove=lambda: self.hooks.remove(hook))
+
+        def __call__(self, hidden):
+            for hook in self.hooks:
+                hidden, = hook(self, (hidden,))
+            return hidden
+
+    module, hidden = Module(), np.zeros((1, 4, 2)).view(Tensor)
+    with vla.VLA.intervening(SimpleNamespace(intervene=None), module):
+        assert not module.hooks
+    with pytest.raises(RuntimeError), vla.VLA.intervening(SimpleNamespace(intervene=lambda h: h + 1), module, np.array([-3, -2])):
+        np.testing.assert_array_equal(module(hidden)[0, :, 0], [0, 1, 1, 0])
+        raise RuntimeError
+    assert not module.hooks and not hidden.any()
