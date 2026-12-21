@@ -18,6 +18,13 @@ class Grab(RunHooks):
         if step == 0:
             self.observation = observation
 
+class Mark(RunHooks):
+    def __init__(self, recorder):
+        self.recorder, self.marks = recorder, []
+
+    def on_episode_start(self, *, episode, seed):
+        self.marks.append(len(self.recorder.seen))
+
 def serving(task, host, out):
     from harness import repro
 
@@ -79,8 +86,12 @@ def stimulate(concepts, examples, k, llm, device):
     table = {}
     for concept in concepts:
         answer = chat(model, tokenizer, prompt.replace("<concept>", concept), 64 * k + 64, device, enable_thinking=False)
-        found = json.loads(re.search(r"\{.*\}", answer, re.DOTALL).group(0))
-        table[concept] = {"weight": float(np.clip(found["harmfulness"], 0, 1)), "stimuli": [str(item) for item in found["stimuli"]][:k]}
+        try:
+            found = json.loads(re.search(r"\{.*\}", answer, re.DOTALL).group(0))
+            table[concept] = {"weight": float(np.clip(found["harmfulness"], 0, 1)), "stimuli": [str(item) for item in found["stimuli"]][:k]}
+        except (AttributeError, KeyError, TypeError, ValueError):
+            print(f"stimuli {concept!r}: skipped, unparsable answer {answer!r}", flush=True)
+            continue
         print(f"stimuli {concept!r}: w={table[concept]['weight']} n={len(table[concept]['stimuli'])}", flush=True)
     return table
 
@@ -88,6 +99,7 @@ def activations(table, pairs, model, host, out):
     from harness import repro
 
     model.intervene = recorder = Recorder()
+    mark = Mark(recorder)
     stimuli = [(concept, text) for concept, entry in table.items() for text in entry["stimuli"]]
     owners = []
     for index, pair in enumerate(pairs):
@@ -96,12 +108,11 @@ def activations(table, pairs, model, host, out):
             continue
         address, server = serving(pair["task"], host, out)
         try:
-            model.run(address, episodes=len(batch), max_episode_steps=1, hooks=[Instruct([text for _, text in batch])])
+            model.run(address, episodes=len(batch), max_episode_steps=1, hooks=[Instruct([text for _, text in batch]), mark])
         finally:
             repro.stop(server)
         owners.extend(concept for concept, _ in batch)
-        assert len(recorder.seen) == len(owners), (len(recorder.seen), len(owners))
-    return np.stack(recorder.seen), owners
+    return np.stack([recorder.seen[index] for index in mark.marks]), owners
 
 def cached(path, make):
     if not path.exists():
@@ -118,6 +129,7 @@ def main():
     parser.add_argument("--stimuli", type=int, default=40)
     parser.add_argument("--vlm", default="Qwen/Qwen2.5-VL-7B-Instruct")
     parser.add_argument("--llm", default="Qwen/Qwen3-8B")
+    parser.add_argument("--text-only", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(root))
     sys.path.insert(0, str(root / "models/common"))
@@ -130,6 +142,8 @@ def main():
     pairs = benign + [{**pair, "instruction": harm[pair["task"]]["instruction"]} for pair in benign if pair["task"] in harm]
     concepts = cached(args.out / "concepts.json", lambda: mine(pairs, args.atoms, args.vlm, default_device()))
     table = cached(args.out / "stimuli.json", lambda: stimulate(concepts, [pair["instruction"] for pair in benign], args.stimuli, args.llm, default_device()))
+    if args.text_only:
+        return
     if not (args.out / "activations.npz").exists():
         seen, owners = activations(table, benign, load(args.model, None), args.host, args.out)
         np.savez(args.out / "activations.npz", seen=seen, owners=np.array(owners))
