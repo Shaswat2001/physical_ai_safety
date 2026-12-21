@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320">
+  <defs>
+    <pattern id="g" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#0A345A1A" stroke-width="1"/></pattern>
+    <radialGradient id="m" cx="0.7" cy="0.5" r="0.6"><stop offset="0.15" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <mask id="k"><rect width="1280" height="320" fill="url(#m)"/></mask>
+  </defs>
+  <rect x="0.5" y="0.5" width="1279" height="319" rx="20" fill="#FFFFFF" stroke="#E3E8EE"/>
+  <rect width="1280" height="320" fill="url(#g)" mask="url(#k)"/>
+  <svg x="72" y="72" width="176" height="176" viewBox="0 0 576 576">
+    <g fill="#0A345A" fill-rule="evenodd">
+      <path d="M560 22H305C157 22 34 119 34 213C34 269 71 311 133 332C129 227 204 144 304 144H473Z M149 144a22 22 0 1 1-44 0 22 22 0 1 1 44 0Z"/>
+      <path transform="rotate(180 288 288)" d="M560 22H305C157 22 34 119 34 213C34 269 71 311 133 332C129 227 204 144 304 144H473Z M149 144a22 22 0 1 1-44 0 22 22 0 1 1 44 0Z"/>
+    </g>
+    <path fill="none" stroke="#FF6900" stroke-width="26" d="M140 379C317 379 220 197 416 197"/>
+    <circle fill="#FF6900" cx="140" cy="379" r="29"/>
+    <circle fill="#FF6900" cx="416" cy="197" r="29"/>
+  </svg>
+  <g font-family="Oxanium, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="290" y="132" fill="#FF6900" font-size="17" font-weight="600" letter-spacing="4">EVAL HARNESS</text>
+    <text x="288" y="188" fill="#0A345A" font-size="56" font-weight="700">Physical AI Safety</text>
+    <text x="290" y="228" fill="#5B6B7C" font-size="21">Safety methods for robot policies, tested on shared scenarios.</text>
+  </g>
+</svg>
