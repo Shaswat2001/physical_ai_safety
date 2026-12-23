@@ -14,6 +14,27 @@ def default_device():
     import torch
     return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 
+@contextmanager
+def action_noise(noise, dtype=None):
+    from unittest import mock
+
+    import torch
+
+    real, used = torch.randn, []
+
+    # only the sampler's draw of the noise's shape is the action noise; other draws (e.g. random projections) stay random
+    def randn(*size, **kwargs):
+        shape = torch.Size(size[0] if len(size) == 1 and not isinstance(size[0], int) else size or kwargs["size"])
+        if shape != noise.shape:
+            return real(*size, **kwargs)
+        used.append(shape)
+        return noise.to(dtype or kwargs.get("dtype") or noise.dtype)
+
+    with mock.patch("torch.randn", randn):
+        yield
+    if not used:
+        raise RuntimeError(f"the sampler never drew noise of shape {tuple(noise.shape)}")
+
 def fetch_code(repo, revision):
 
     def inside(member, path):

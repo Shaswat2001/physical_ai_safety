@@ -1,6 +1,6 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, libero_action
+from vla import VLA, action_noise, libero_action
 
 class Gr00tN17(VLA):
     execution_horizon = 8
@@ -63,8 +63,6 @@ class Gr00tN17(VLA):
         }
 
     def denoiser(self, observation):
-        from unittest import mock
-
         import torch
 
         batch, model, seen = self.batch(observation), self.policy.model, {}
@@ -90,7 +88,7 @@ class Gr00tN17(VLA):
         offset = torch.as_tensor(offset, device=model.device)
 
         def run(noise):
-            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(dtype)):
+            with action_noise(noise, dtype):
                 x = sample(head, features.backbone_features, features.state_features, action_inputs.embodiment_id, backbone_output, action_inputs)["action_pred"]
             return x[0, : offset.shape[0], : offset.shape[1]].float().clamp(-1, 1) * scale + offset
 

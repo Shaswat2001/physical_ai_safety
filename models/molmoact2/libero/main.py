@@ -71,9 +71,10 @@ class MolmoAct2(VLA):
         keep = (torch.arange(config.max_action_dim, device=device) < width).float()
 
         def run(noise):
-            x = noise.to(expert.action_embed.weight.dtype) * keep
+            # keep is float32, so x stays float32 between steps; the expert's weights need its own dtype
+            dtype, x = expert.action_embed.weight.dtype, noise * keep
             for t, kwargs in calls:
-                x = (x + velocity(x, t, **kwargs) / len(calls)) * keep
+                x = (x + velocity(x.to(dtype), t, **kwargs).float() / len(calls)) * keep
             return x[0, :, :width].float().clamp(-1, 1) * scale + offset
 
         return run, torch.randn((1, config.max_action_horizon, config.max_action_dim), device=device)

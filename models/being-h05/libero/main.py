@@ -1,6 +1,6 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, fetch_code, libero_action
+from vla import VLA, action_noise, fetch_code, libero_action
 
 class BeingH05(VLA):
     execution_horizon = 8
@@ -57,8 +57,6 @@ class BeingH05(VLA):
         return np.concatenate([np.asarray(action[key][0], dtype=np.float32) for key in self.action_keys], axis=-1)
 
     def denoiser(self, observation):
-        from unittest import mock
-
         import torch
 
         policy, model, seen = self.policy, self.policy.model, {}
@@ -81,7 +79,7 @@ class BeingH05(VLA):
         sample, dtype = type(model).get_action.__wrapped__, next(model.parameters()).dtype
 
         def run(noise):
-            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(dtype)):
+            with action_noise(noise, dtype):
                 x = sample(model, **seen)["action_pred"]
             return x.reshape(shape)[:, columns].float() * scale + offset
 

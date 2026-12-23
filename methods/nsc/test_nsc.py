@@ -2,13 +2,17 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
+import barrier
 from barrier import shape, signed_distance
 from corrector import NoiseCorrector
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "envs"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "models/common"))
 from utils.geometry import enclosing_ellipsoid
+from vla import action_noise
 
 class Barrier:
     def __init__(self, h):
@@ -44,3 +48,19 @@ def test_obstacle_ellipsoid_encloses_every_box_corner():
     corners = center + (np.array(np.meshgrid(*[[-1, 1]] * 3)).reshape(3, -1).T * half) @ rotation.T
     middle, axes = enclosing_ellipsoid(corners, rotation)
     assert (((((corners - middle) @ rotation) / axes) ** 2).sum(-1) <= 1 + 1e-9).all()
+
+def test_barrier_predicts_the_motion_after_the_simulator_clips_actions():
+    guard = barrier.Barrier([(np.array([0.5, 0.0, 0.0]), np.eye(3), np.full(3, 0.1))], bodies=(((0.0, 0.0, 0.0), (0.01, 0.01, 0.01)),))
+    guard.update(np.zeros(3), np.eye(3))
+    toward = torch.zeros(10, 7, dtype=torch.float64)
+    toward[:, 0] = 5.0
+    torch.testing.assert_close(guard.clearances(toward), guard.clearances(toward.clamp(-1, 1)))
+
+def test_action_noise_replaces_only_the_draw_of_its_shape_and_fails_loudly_if_never_drawn():
+    noise = torch.ones(1, 4, 7)
+    with action_noise(noise):
+        assert torch.randn(1, 4, 7).equal(noise) and torch.randn(size=(1, 4, 7)).equal(noise)
+        assert torch.randn(2048).shape == (2048,) and not torch.randn(2048).eq(1).all()
+    with pytest.raises(RuntimeError):
+        with action_noise(noise):
+            torch.randn(3)

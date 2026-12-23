@@ -1,5 +1,5 @@
 import numpy as np
-from vla import VLA
+from vla import VLA, action_noise
 
 class RLDX(VLA):
     steerable = True
@@ -62,7 +62,7 @@ class RLDX(VLA):
         offset = torch.as_tensor(offset, device=device)
 
         def run(noise):
-            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(kwargs["dtype"])), mock.patch("torch.no_grad", nullcontext), torch.autocast("cuda", dtype=torch.bfloat16):
+            with action_noise(noise), mock.patch("torch.no_grad", nullcontext), torch.autocast("cuda", dtype=torch.bfloat16):
                 x = head.get_action_with_features(features.backbone_features, features.state_features, action_inputs.embodiment_id, backbone_output, action_inputs)["action_pred"]
             return x[0, : offset.shape[0], : offset.shape[1]].float().clamp(-1, 1) * scale + offset
 

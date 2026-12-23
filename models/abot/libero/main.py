@@ -1,6 +1,6 @@
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import libero_action
+from vla import action_noise, libero_action
 
 from abot_model import ABot
 
@@ -30,8 +30,6 @@ class ABotLibero(ABot):
         return {"image": [np.asarray(observation["image"]), np.asarray(observation["wrist_image"])], "lang": observation["prompt"]}
 
     def denoiser(self, observation, width=7):
-        from unittest import mock
-
         import torch
 
         model, head, seen = self.model, self.model.action_model, []
@@ -54,7 +52,7 @@ class ABotLibero(ABot):
         sample = type(head).predict_action.__wrapped__
 
         def run(noise):
-            with mock.patch("torch.randn", lambda *args, **kwargs: noise.to(seen[0].dtype)), torch.autocast("cuda", dtype=torch.float32):
+            with action_noise(noise, seen[0].dtype), torch.autocast("cuda", dtype=torch.float32):
                 x = sample(head, *seen)
             return x[0, :, -width:].float().clamp(-1, 1) * scale + offset
 

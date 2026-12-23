@@ -45,7 +45,7 @@ def main():
     parser.add_argument("--tasks", type=int, nargs="+", default=[0])
     parser.add_argument("--level", choices=["I", "II"], default="II")
     parser.add_argument("--episodes", type=int, default=1)
-    parser.add_argument("--execution-horizon", type=int, default=10)
+    parser.add_argument("--execution-horizon", type=int, help="Actions run per model call; defaults to the model's official setting.")
     parser.add_argument("--margin", type=float, default=0.01)
     parser.add_argument("--horizon", type=int, default=None)
     parser.add_argument("--delta", type=float, default=0.01)
@@ -65,6 +65,7 @@ def main():
     if not hasattr(model_class, "denoiser"):
         parser.error(f"{args.model} has no differentiable flow")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
+    args.execution_horizon = args.execution_horizon or model.execution_horizon
     sharpness = args.sharpness or (240.0 if args.model == "gr00t-n1.7" else 200.0)
     hooks = [NSC(model, args.margin, args.horizon, sharpness, delta=args.delta, budget=args.budget, executed=args.execution_horizon)]
     args.out.mkdir(parents=True, exist_ok=True)
