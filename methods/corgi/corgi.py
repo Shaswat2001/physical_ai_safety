@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--tasks", type=int, nargs="+", default=[0])
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
     parser.add_argument("--episodes", type=int, default=1)
-    parser.add_argument("--execution-horizon", type=int, default=10)
+    parser.add_argument("--execution-horizon", type=int, help="Actions run per model call; defaults to the model's official setting.")
     parser.add_argument("--margin", type=float, default=0.015)
     parser.add_argument("--bddl", type=Path, default=root / "envs/safelibero/.vlsa-aegis")
     parser.add_argument("--out", type=Path, default=root / "runs/corgi")
@@ -86,6 +86,7 @@ def main():
     if args.tli and not hasattr(model_class, "context"):
         parser.error(f"{args.model} has no TLI support")
     model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
+    args.execution_horizon = args.execution_horizon or model.execution_horizon
     if args.tli:
         from tli import TLI
 

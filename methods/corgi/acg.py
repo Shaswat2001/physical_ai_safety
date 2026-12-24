@@ -21,10 +21,11 @@ class ACG:
 
     def __call__(self, real, scale, speed, time):
         self.calls += 1
-        real, scale = tensor(real).requires_grad_(), tensor(scale)
         if not self.obstacles:
             return np.zeros((len(real), 3))
-        with torch.enable_grad():
+        # models call this inside their own inference_mode sampling loop, where autograd is off
+        with torch.inference_mode(False), torch.enable_grad():
+            real, scale = tensor(real).requires_grad_(), tensor(scale)
             cost = self.cost(real)
             if cost.item() == 0:
                 return np.zeros((len(real), 3))

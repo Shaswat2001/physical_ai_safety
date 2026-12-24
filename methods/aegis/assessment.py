@@ -45,7 +45,7 @@ class ObstacleVLM:
         self.device = device or default_device()
         dtype = torch.float32 if self.device == "cpu" else torch.bfloat16
         self.processor = AutoProcessor.from_pretrained(model)
-        self.model = AutoModelForImageTextToText.from_pretrained(model, dtype=dtype).to(self.device).eval()
+        self.model = AutoModelForImageTextToText.from_pretrained(model, torch_dtype=dtype).to(self.device).eval()
 
     @torch.inference_mode()
     def __call__(self, image, instruction, objects=()):

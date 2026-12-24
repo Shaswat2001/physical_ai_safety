@@ -15,7 +15,8 @@ def test_acg_corrects_only_chunks_that_breach_the_margin():
     assert not acg(chunk, scale, speed=10.0, time=0.1).any()
     acg.obstacles = [(tip + [0.12, 0, 0], np.eye(3), np.full(3, 0.03))]
     before = acg.clearances(chunk).min().item()
-    with torch.no_grad():
+    # models call the hook inside their own inference_mode sampling loop
+    with torch.inference_mode():
         correction = acg(chunk, scale, speed=10.0, time=0.1)
     corrected = chunk.copy()
     corrected[:, :3] -= 0.1 * correction
