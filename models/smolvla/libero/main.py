@@ -107,6 +107,43 @@ class SmolVLA(VLA):
         x[..., :width] = (torch.as_tensor(np.asarray(chunk), dtype=torch.float32) - zero) / scale
         return x.to(config.device)
 
+    def attention(self, observation, noise=None):
+        """Every attention call of one predict, sorted by shape: prefix (32,15,N,N); expert_self (steps,16,15,50,N+50), the even
+        expert layers, which read the cached prefix K/V and the actions causally; cross (steps,16,15,50,N), the odd layers, prefix only."""
+        import torch
+
+        net = self.policy.model.vlm_with_expert
+        groups, original, kept = net.num_attention_heads // net.num_key_value_heads, net.eager_attention_forward, []
+
+        def wrapped(attention_mask, batch_size, head_dim, q, k, v):
+            # lerobot keeps the probabilities local, so recompute its masked softmax from the same inputs
+            k_full = k.repeat_interleave(groups, dim=2)
+            scores = q.float().transpose(1, 2) @ k_full.float().transpose(1, 2).transpose(2, 3) * head_dim**-0.5
+            scores = torch.where(attention_mask[:, None], scores, torch.finfo(torch.float32).min)
+            kept.append(scores.softmax(-1)[0].to("cpu", torch.float16).numpy())
+            return original(attention_mask, batch_size, head_dim, q, k, v)
+
+        saved = self.initialize
+        net.eager_attention_forward, self.initialize = wrapped, saved if noise is None else (lambda _: noise)
+        try:
+            self.predict_chunk(observation)
+        finally:
+            net.eager_attention_forward, self.initialize = original, saved
+        n, steps, chunk = kept[0].shape[-1], self.policy.config.num_steps, self.policy.config.chunk_size
+        lang = n - 2 * 64 - 1
+
+        def by_shape(q, k, per_step=False):
+            stacked = np.stack([p for p in kept if p.shape[1:] == (q, k)])
+            return stacked.reshape(steps, -1, *stacked.shape[1:]) if per_step else stacked
+
+        return {
+            "ranges": [(0, 64, "cam0"), (64, 128, "cam1"), (128, 128 + lang, "lang"), (n - 1, n, "state")],
+            "grid": 8,
+            "prefix": by_shape(n, n),
+            "expert_self": by_shape(chunk, n + chunk, True),
+            "cross": by_shape(chunk, n, True),
+        }
+
     def predict_chunk(self, observation, *, clip=1.0):
         import torch
 

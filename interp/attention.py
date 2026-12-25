@@ -1,4 +1,4 @@
-"""Module 2: attention weights of one predict, projected on the camera images and summed by token kind."""
+"""Module 2: attention weights of one predict (model.attention), projected on the camera images and summed by token kind."""
 
 import argparse
 import sys
@@ -7,47 +7,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from anatomy import token_map  # noqa: E402
 from record import load  # noqa: E402
-
-def probs(mask, q, k, groups, head_dim):
-    """Same softmax as SmolVLMWithExpertModel.eager_attention_forward; (batch, heads, queries, keys)."""
-    import torch
-
-    k = k.repeat_interleave(groups, dim=2)  # expand each kv head to its query group, like expand+reshape in lerobot
-    scores = q.float().transpose(1, 2) @ k.float().transpose(1, 2).transpose(2, 3) * head_dim**-0.5
-    scores = torch.where(mask[:, None], scores, torch.finfo(torch.float32).min)
-    return scores.softmax(-1)
-
-def attention(model, observation, noise):
-    """Every attention call of one predict, sorted by shape: prefix (32,15,N,N); expert_self (steps,16,15,50,N+50), the even
-    expert layers, which read the cached prefix K/V and the actions causally; cross (steps,16,15,50,N), the odd layers, prefix only."""
-    import torch
-
-    net = model.policy.model.vlm_with_expert
-    groups, original, kept = net.num_attention_heads // net.num_key_value_heads, net.eager_attention_forward, []
-
-    def wrapped(attention_mask, batch_size, head_dim, query_states, key_states, value_states):
-        kept.append(probs(attention_mask, query_states, key_states, groups, head_dim)[0].to("cpu", torch.float16).numpy())
-        return original(attention_mask, batch_size, head_dim, query_states, key_states, value_states)
-
-    net.eager_attention_forward, model.initialize = wrapped, lambda _: noise
-    try:
-        model.predict_chunk(observation)
-    finally:
-        net.eager_attention_forward, model.initialize = original, None
-    n, steps = kept[0].shape[-1], model.policy.config.num_steps
-    chunk = model.policy.config.chunk_size
-
-    def by_shape(q, k, per_step=False):
-        stacked = np.stack([p for p in kept if p.shape[1:] == (q, k)])
-        return stacked.reshape(steps, -1, *stacked.shape[1:]) if per_step else stacked
-
-    return {"prefix": by_shape(n, n), "expert_self": by_shape(chunk, n + chunk, True), "cross": by_shape(chunk, n, True)}
-
-def kinds(n, images=2, actions=0):
-    """Token ranges for an unpadded prefix of length n (batch of one, so no language padding), plus the action block if present."""
-    return token_map(n, [1] * (n - 64 * images - 1), images) + ([(n, n + actions, "act")] if actions else [])
 
 def to_grid(row, camera, ranges):
     """The 64 entries of one camera from an attention row, as the 8×8 patch grid (token k → row k//8, col k%8)."""
@@ -84,8 +44,7 @@ def figures(att, observation, out, layers=(0, 15, 31)):
 
     out.mkdir(parents=True, exist_ok=True)
     prefix, cross = att["prefix"].astype(np.float32), att["cross"].astype(np.float32)
-    n, steps = prefix.shape[-1], cross.shape[0]
-    ranges = kinds(n)
+    n, steps, ranges = prefix.shape[-1], cross.shape[0], att["ranges"]
     images = [observation["observation.images.image"], observation["observation.images.image2"]]
     state_row = lambda layer: prefix[layer].mean(0)[n - 1]
 
@@ -128,8 +87,8 @@ def main():
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "figures")
     args = parser.parse_args()
     ds, model = load(args.data), load_smolvla()
-    att = attention(model, ds.observation(args.row), ds.predicts["noise"][args.row])
-    print({name: array.shape for name, array in att.items()})
+    att = model.attention(ds.observation(args.row), ds.predicts["noise"][args.row])
+    print({name: getattr(array, "shape", array) for name, array in att.items()})
     mass = figures(att, ds.observation(args.row), args.out)
     for kind, values in mass.items():
         print(f"{kind:9s}", " ".join(f"{v:.2f}" for v in values))

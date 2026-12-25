@@ -125,7 +125,7 @@ def figures(model, ds, row, out, k_noise=4):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from attention import attention, kinds, overlay, to_grid
+    from attention import overlay, to_grid
 
     out.mkdir(parents=True, exist_ok=True)
     obs, noise = ds.observation(row), ds.predicts["noise"][row]
@@ -134,9 +134,9 @@ def figures(model, ds, row, out, k_noise=4):
     cam0 = obs[IMAGE_KEYS[0]]
     mean_frames = [ds.predicts[key][ds.index[:, 0] == episode].mean(0).astype(np.uint8) for key in IMAGE_KEYS]
 
-    att = attention(model, obs, noise)["prefix"].astype(np.float32)
-    n = att.shape[-1]
-    att_grid = to_grid(att[31].mean(0)[n - 1], 0, kinds(n))
+    att = model.attention(obs, noise)
+    prefix = att["prefix"].astype(np.float32)
+    att_grid = to_grid(prefix[31].mean(0)[-1], 0, att["ranges"])
     sal = saliency(model, obs, gripper0, noise)
     igs = {kind: integrated_gradients(model, obs, gripper0, noise, kind, mean_frames=mean_frames) for kind in ("black", "blur", "mean")}
     occ_mean, occ_std = occlusion(model, obs, gripper0, noise, k_noise=k_noise)

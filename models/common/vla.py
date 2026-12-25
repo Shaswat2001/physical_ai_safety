@@ -89,6 +89,14 @@ class VLA(Model):
     def predict(self, observation):
         return self.predict_chunk(observation)[0]
 
+    def attention(self, observation, noise=None):
+        """Attention weights of one predict, for interpretability. Returns a dict with
+        "ranges": [(start, end, kind), ...] token ranges of the prefix (kinds cam0, cam1, ..., lang, state),
+        "grid": patch grid side of one camera (64 tokens -> 8),
+        "prefix": (layers, heads, N, N) float16 weights of the backbone over the prefix,
+        and optional action-reader tensors, e.g. "cross": (euler_steps, layers, heads, actions, N)."""
+        raise NotImplementedError(f"{type(self).__name__} has no attention hook")
+
     def projection(self, real, scale, dt):
         real, scale = np.asarray(real, dtype=np.float64), np.asarray(scale, dtype=np.float64)
         return (self.project(real) - real)[:, :3] / scale[:, :3] / dt
