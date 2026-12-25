@@ -28,6 +28,14 @@ def execution_horizon(run):
     gaps = Counter(b - a for a, b in zip(calls, calls[1:]))
     return gaps.most_common(1)[0][0] if gaps else 1
 
+def mass(parquet):
+    """Attention mass of the action token per predict, [step, cam0, cam1, lang, state], one row per predict."""
+    table = pq.read_table(parquet, columns=["step", "cam0", "cam1", "lang", "state"]).to_pylist()
+    seen = {}
+    for row in table:
+        seen.setdefault(row["step"], [row["step"], *(round(row[k], 4) for k in ("cam0", "cam1", "lang", "state"))])
+    return list(seen.values())
+
 def export(run, model, suite, repo, stage, method="raw"):
     records = []
     for cell in sorted(Path(run).glob("task-*")):
@@ -53,6 +61,8 @@ def export(run, model, suite, repo, stage, method="raw"):
                     shutil.copy(media / f"{camera}.mp4", folder / f"ep{trial:05d}{names[camera]}.mp4")
                 if (media / "arrays.npz").exists():
                     shutil.copy(media / "arrays.npz", folder / f"ep{trial:05d}.npz")
+                if (media / "attention.parquet").exists():
+                    shutil.copy(media / "attention.parquet", folder / f"ep{trial:05d}_attention.parquet")
             if stage and files:
                 shutil.copytree(artifacts, Path(stage) / suite / method / model / cell.name / "artifacts" / f"ep{trial:05d}", dirs_exist_ok=True)
             records.append({
@@ -67,6 +77,7 @@ def export(run, model, suite, repo, stage, method="raw"):
                 "steps": result["steps"],
                 "video": f"{url}.mp4" if primary else None,
                 **({"videos": {camera.removesuffix("_image"): f"{url}{names[camera]}.mp4" for camera in cameras}} if len(cameras) > 1 else {}),
+                **({"attention": {"parquet": f"{url}_attention.parquet", "mass": mass(media / "attention.parquet")}} if (media / "attention.parquet").exists() else {}),
                 **({"artifacts": {name: f"{url.rsplit('/', 1)[0]}/artifacts/ep{trial:05d}/{name}" for name in files}} if files else {}),
             })
         if stage:

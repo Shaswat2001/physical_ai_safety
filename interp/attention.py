@@ -15,12 +15,14 @@ def to_grid(row, camera, ranges):
     side = int(np.sqrt(end - start))
     return np.asarray(row[start:end], np.float32).reshape(side, side)
 
-def overlay(image, grid, alpha=0.6):
-    """Camera image (H,W,3 uint8) with the grid upscaled over it; returns float RGB in [0,1]."""
+def overlay(image, grid, alpha=0.6, clip=99):
+    """Camera image (H,W,3 uint8) with the grid upscaled over it (bilinear, clipped at the `clip` percentile so one sink cell
+    cannot black out the rest); returns float RGB in [0,1]."""
     from matplotlib import cm
+    from PIL import Image
 
-    scale = image.shape[0] // grid.shape[0]
-    heat = np.kron(grid / max(grid.max(), 1e-8), np.ones((scale, scale)))
+    top = max(np.percentile(grid, clip), 1e-8)
+    heat = np.asarray(Image.fromarray(np.clip(grid / top, 0, 1).astype(np.float32)).resize(image.shape[1::-1], Image.BILINEAR))
     color = cm.magma(heat)[..., :3]
     return (1 - alpha) * image / 255 + alpha * color
 

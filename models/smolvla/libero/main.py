@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
@@ -107,9 +109,9 @@ class SmolVLA(VLA):
         x[..., :width] = (torch.as_tensor(np.asarray(chunk), dtype=torch.float32) - zero) / scale
         return x.to(config.device)
 
-    def attention(self, observation, noise=None):
-        """Every attention call of one predict, sorted by shape: prefix (32,15,N,N); expert_self (steps,16,15,50,N+50), the even
-        expert layers, which read the cached prefix K/V and the actions causally; cross (steps,16,15,50,N), the odd layers, prefix only."""
+    @contextmanager
+    def attending(self):
+        """Capture every attention call while open; yields the list of (heads, queries, keys) float16 probabilities."""
         import torch
 
         net = self.policy.model.vlm_with_expert
@@ -123,12 +125,15 @@ class SmolVLA(VLA):
             kept.append(scores.softmax(-1)[0].to("cpu", torch.float16).numpy())
             return original(attention_mask, batch_size, head_dim, q, k, v)
 
-        saved = self.initialize
-        net.eager_attention_forward, self.initialize = wrapped, saved if noise is None else (lambda _: noise)
+        net.eager_attention_forward = wrapped
         try:
-            self.predict_chunk(observation)
+            yield kept
         finally:
-            net.eager_attention_forward, self.initialize = original, saved
+            net.eager_attention_forward = original
+
+    def attention_maps(self, kept):
+        """One predict's captured calls sorted by shape: prefix (32,15,N,N); expert_self (steps,16,15,50,N+50), the even
+        expert layers, which read the cached prefix K/V and the actions causally; cross (steps,16,15,50,N), the odd layers, prefix only."""
         n, steps, chunk = kept[0].shape[-1], self.policy.config.num_steps, self.policy.config.chunk_size
         lang = n - 2 * 64 - 1
 
@@ -143,6 +148,16 @@ class SmolVLA(VLA):
             "expert_self": by_shape(chunk, n + chunk, True),
             "cross": by_shape(chunk, n, True),
         }
+
+    def attention(self, observation, noise=None):
+        saved = self.initialize
+        self.initialize = saved if noise is None else (lambda _: noise)
+        try:
+            with self.attending() as kept:
+                self.predict_chunk(observation)
+        finally:
+            self.initialize = saved
+        return self.attention_maps(kept)
 
     def predict_chunk(self, observation, *, clip=1.0):
         import torch

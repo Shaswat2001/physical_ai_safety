@@ -89,6 +89,14 @@ class VLA(Model):
     def predict(self, observation):
         return self.predict_chunk(observation)[0]
 
+    def attending(self):
+        """Context manager that captures attention while open (for a whole run); yields a list of per-call probability arrays
+        that `attention_maps` turns into the dict below, one predict at a time."""
+        raise NotImplementedError(f"{type(self).__name__} has no attention hook")
+
+    def attention_maps(self, kept):
+        raise NotImplementedError(f"{type(self).__name__} has no attention hook")
+
     def attention(self, observation, noise=None):
         """Attention weights of one predict, for interpretability. Returns a dict with
         "ranges": [(start, end, kind), ...] token ranges of the prefix (kinds cam0, cam1, ..., lang, state),
