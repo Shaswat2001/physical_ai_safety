@@ -1,3 +1,5 @@
+import itertools
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
@@ -80,8 +82,6 @@ class MolmoAct2(VLA):
         return run, torch.randn((1, config.max_action_horizon, config.max_action_dim), device=device)
 
     def predict_chunk(self, observation, *, clip=1.0):
-        import itertools
-
         import torch
 
         if self.rectify is not None:

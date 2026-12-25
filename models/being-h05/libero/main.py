@@ -1,3 +1,5 @@
+import sys
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, action_noise, fetch_code, libero_action
@@ -31,8 +33,6 @@ class BeingH05(VLA):
         prompt="According to the instruction '{task_description}', what's the micro-step actions in the next {k} steps?",
         action_keys=("action.eef_position", "action.eef_rotation", "action.gripper_position"),
     ):
-        import sys
-
         from huggingface_hub import snapshot_download
 
         sys.path.insert(0, str(fetch_code("BeingBeyond/Being-H", "292ef8687c4f0c2870ec2435438ce9e0e443a83c") / "Being-H05"))

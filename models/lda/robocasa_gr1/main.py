@@ -1,3 +1,6 @@
+import tempfile
+from pathlib import Path
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, gr1_spec, gr1_state, unnormalize
@@ -19,9 +22,6 @@ class LDA(VLA):
         encoder_revision="114c1379950215c8b35dfcd4e90a5c251dde0d32",
         embodiment_id=24,
     ):
-        import tempfile
-        from pathlib import Path
-
         import torch
         from huggingface_hub import snapshot_download
         from lda.model.framework.base_framework import baseframework

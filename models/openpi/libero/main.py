@@ -1,3 +1,6 @@
+import inspect
+
+import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, libero_action
 
@@ -28,11 +31,8 @@ class OpenPI(VLA):
         print(f"openpi: loaded {checkpoint}")
 
     def denoiser(self, observation):
-        import inspect
-
         import jax
         import jax.numpy as jnp
-        import numpy as np
         import torch
         from openpi.models import model as _model
         from openpi.shared import nnx_utils
@@ -82,7 +82,6 @@ class OpenPI(VLA):
         if self.guide is None and self.project is None and self.correct is None:
             return self.policy.infer(observation)["actions"]
         import jax
-        import numpy as np
         from openpi.shared import nnx_utils
 
         policy, loop = self.policy, jax.lax.while_loop

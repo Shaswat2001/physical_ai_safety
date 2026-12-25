@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action
@@ -29,9 +32,6 @@ class OpenVLAOFT(VLA):
             "libero_goal": ("moojink/openvla-7b-oft-finetuned-libero-goal", "c2d0f9fbbd82674683b397ff923168a12f6a307b", 50000),
         },
     ):
-        import json
-        from pathlib import Path
-
         import torch
         from huggingface_hub import snapshot_download
         from transformers import AutoModelForVision2Seq, AutoProcessor

@@ -1,3 +1,6 @@
+import importlib.util
+import shutil
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import fetch_code, gr1_spec, gr1_state
@@ -5,8 +8,6 @@ from vla import fetch_code, gr1_spec, gr1_state
 from starvla_model import StarVLA
 
 def physbrain_code(code="Phys-Brain/PhysBrain-VLA", revision="ffcc6cbd11d30d612440fe7463371cb7dcc64841"):
-    import shutil
-
     root = fetch_code(code, revision) / "physbrain_vla"
     if not (root / "double_vla").exists():
         conf = root / "physbrainvla_conf"
@@ -64,8 +65,6 @@ class PhysBrainGR1(StarVLAGR1):
         vlm="Qwen/Qwen3-VL-4B-Instruct",
         vlm_revision="ebb281ec70b05090aa6165b016eac8ec08e71b17",
     ):
-        import importlib.util
-
         import starVLA.model.framework as framework
 
         code = physbrain_code()

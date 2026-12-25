@@ -1,3 +1,10 @@
+import json
+import os
+import sys
+import tempfile
+import types
+from pathlib import Path
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, default_device, fetch_code, libero_action
@@ -32,13 +39,6 @@ class EvoDepth(VLA):
         width=24,
         steps=50,
     ):
-        import json
-        import os
-        import sys
-        import tempfile
-        import types
-        from pathlib import Path
-
         import torch
         from huggingface_hub import snapshot_download
 

@@ -1,3 +1,7 @@
+import os
+import tempfile
+from pathlib import Path
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, action_noise, libero_action
@@ -30,10 +34,6 @@ class Gr00tN17(VLA):
         backbone_revision="9ce19a195e423419c349abfc86fd07178b230561",
         state_slices={"x": (0, 1), "y": (1, 2), "z": (2, 3), "roll": (3, 4), "pitch": (4, 5), "yaw": (5, 6), "gripper": (6, 8)},
     ):
-        import os
-        import tempfile
-        from pathlib import Path
-
         from gr00t.policy import Gr00tPolicy
         from huggingface_hub import snapshot_download
 

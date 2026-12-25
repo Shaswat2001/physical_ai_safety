@@ -1,3 +1,5 @@
+import sys
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, default_device, fetch_code, libero_action
@@ -29,8 +31,6 @@ class SimVLA(VLA):
         norm_stats="norm_stats/libero_norm.json",
         steps=10,
     ):
-        import sys
-
         import torch
         from huggingface_hub import snapshot_download
 

@@ -1,3 +1,6 @@
+import tempfile
+from pathlib import Path
+
 import numpy as np
 import rlmesh.adapters as adapt
 from vla import VLA, gr1_spec, gr1_state, unnormalize
@@ -17,9 +20,6 @@ class DiT4DiT(VLA):
         backbone="nvidia/Cosmos-Predict2.5-2B",
         backbone_revision="0d37c7498f54cee3c599d438d895a0a4a8608064",
     ):
-        import tempfile
-        from pathlib import Path
-
         import torch
         from DiT4DiT.model.framework.base_framework import baseframework
         from huggingface_hub import snapshot_download
