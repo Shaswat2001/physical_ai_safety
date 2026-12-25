@@ -18,13 +18,14 @@ from attention import mass_by_kind, overlay, to_grid  # noqa: E402
 from harness.record import upside_down, write_video  # noqa: E402
 
 def rows_of(maps):
-    """Head-mean rows of one predict, (kind, layer, row): expert action 0 per cross layer at the final Euler step, VLM state token
-    and instruction mean per prefix layer."""
-    ranges, prefix = maps["ranges"], maps["prefix"].astype(np.float32).mean(1)
-    start, end = next((s, e) for s, e, kind in ranges if kind == "lang")
-    out = [("cross_action0", layer, row[0]) for layer, row in enumerate(maps["cross"][-1].astype(np.float32).mean(1))]
-    out += [("prefix_state", layer, row[-1]) for layer, row in enumerate(prefix)]
-    out += [("prefix_lang", layer, row[start:end].mean(0)) for layer, row in enumerate(prefix)]
+    """Head-mean rows of one predict, (kind, layer, row): the action reader per cross layer at the final Euler step (models with
+    an expert), the state token's row and the instruction mean per backbone layer (when those tokens exist)."""
+    ranges, prefix = {kind: (s, e) for s, e, kind in maps["ranges"]}, maps["prefix"].astype(np.float32).mean(1)
+    out = [("cross_action0", layer, row[0]) for layer, row in enumerate(maps["cross"][-1].astype(np.float32).mean(1))] if "cross" in maps else []
+    if "state" in ranges:
+        out += [("prefix_state", layer, row[ranges["state"][0]]) for layer, row in enumerate(prefix)]
+    if "lang" in ranges:
+        out += [("prefix_lang", layer, row[slice(*ranges["lang"])].mean(0)) for layer, row in enumerate(prefix)]
     return out
 
 class Overlay(RunHooks):
@@ -51,7 +52,7 @@ class Overlay(RunHooks):
         if self.kept:  # a predict happened for this step
             maps = self.model.attention_maps(self.kept)
             self.kept.clear()
-            self.row, self.ranges = maps["cross"][-1, -1].astype(np.float32).mean(0)[0], maps["ranges"]
+            self.row, self.ranges = maps["action0"], maps["ranges"]
             mass = mass_by_kind(self.row, self.ranges)
             self.table += [{"step": self.step, "kind": kind, "layer": layer, "row": row, **mass} for kind, layer, row in rows_of(maps)]
         for cam, key in enumerate(self.cameras):

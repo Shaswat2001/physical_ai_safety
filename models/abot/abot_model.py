@@ -1,5 +1,7 @@
+from contextlib import contextmanager
+
 import numpy as np
-from vla import VLA, unnormalize
+from vla import VLA, eager, patched, recorded_cross, recorded_text, unnormalize
 
 class ABot(VLA):
     steerable = True
@@ -30,6 +32,48 @@ class ABot(VLA):
         self.model.to(torch.bfloat16).to("cuda").eval()
         self.stats = next(iter(stats.values()))["action"]
         print(f"{type(self).__name__.lower()}: loaded {checkpoint}@{revision[:7]} on cuda")
+
+    @contextmanager
+    def attending(self):
+        """Capture the Qwen3-VL text model's self-attention (eager path, positions reordered to [cam0 ; cam1 ; text]) and the DiT's
+        cross-attention from [future tokens ; actions] (a state token first when the embodiment has one) to the backbone tokens."""
+        import torch
+        from importlib import import_module
+
+        kept, interface, head, state = [], self.model.qwen_vl_interface, self.model.action_model, {}
+        vl, build = interface.model, interface.build_qwenvl_inputs
+        modeling = import_module(type(vl).__module__)
+
+        def built(images, instructions, **kwargs):
+            inputs = build(images, instructions, **kwargs)
+            ids = inputs["input_ids"][0].cpu()
+            image = ids == vl.config.image_token_id
+            cameras = torch.nonzero(image).flatten()
+            state["order"] = torch.cat([cameras, torch.nonzero(~image).flatten()])
+            state["per_view"], state["views"] = len(cameras) // len(images[0]), len(images[0])
+            return inputs
+
+        patches = [(modeling, "eager_attention_forward", recorded_text(kept, modeling.eager_attention_forward, state)), (interface, "build_qwenvl_inputs", built)]
+        patches += [(block.attn1, "forward", recorded_cross(kept, block.attn1, block.attn1.forward, state)) for block in head.model.transformer_blocks]
+        with eager(vl.config, vl.config.text_config), patched(*patches):
+            yield kept
+        self._layout = (state["per_view"], state["views"])
+
+    def attention_maps(self, kept):
+        per_view, views = self._layout
+        head = self.model.action_model
+        prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
+        cross = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])
+        cross = cross.reshape(head.num_inference_timesteps, -1, *cross.shape[1:])
+        n, future = prefix.shape[-1], head.future_tokens.weight.shape[0]
+        first = cross.shape[-2] - head.config.action_horizon  # rows before the actions: future tokens, plus a state token when used
+        return {
+            "ranges": [*((i * per_view, (i + 1) * per_view, f"cam{i}") for i in range(views)), (views * per_view, n, "lang")],
+            "grid": int(np.sqrt(per_view)),
+            "prefix": prefix,
+            "cross": cross,
+            "action0": cross[-1, -1].astype(np.float32).mean(0)[first],
+        }
 
     def normalized(self, example, clip=1.0):
         import torch

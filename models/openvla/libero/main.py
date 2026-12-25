@@ -1,6 +1,8 @@
+from contextlib import contextmanager
+
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, default_device, libero_action
+from vla import VLA, default_device, libero_action, patched
 
 class OpenVLA(VLA):
     spec = adapt.ModelSpec(
@@ -37,6 +39,38 @@ class OpenVLA(VLA):
             path, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, trust_remote_code=True, code_revision=code_revision
         ).to(self.torch_device).eval()
         print(f"openvla: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
+
+    @contextmanager
+    def attending(self):
+        """Capture the LLaMA self-attention of the prefill (output_attentions makes the sdpa layers fall back to eager); the
+        generation steps (one query each) are skipped. Positions reordered to [image patches ; BOS and text]."""
+        import torch
+
+        kept, language = [], self.model.language_model
+        forward, patches = language.forward, self.model.vision_backbone.get_num_patches()
+
+        def recorded(*args, **kwargs):
+            kwargs["output_attentions"] = True
+            out = forward(*args, **kwargs)
+            n = out.attentions[0].shape[-1]
+            if out.attentions[0].shape[-2] == n:  # prefill: patches sit right after BOS
+                order = torch.cat([torch.arange(1, 1 + patches), torch.tensor([0]), torch.arange(1 + patches, n)]).to(out.attentions[0].device)
+                kept.extend(w[0, :, order][:, :, order].to("cpu", torch.float16).numpy() for w in out.attentions)
+            return out
+
+        with patched((language, "forward", recorded)):
+            yield kept
+
+    def attention_maps(self, kept):
+        patches = self.model.vision_backbone.get_num_patches()
+        prefix = np.stack(kept)
+        n = prefix.shape[-1]
+        return {
+            "ranges": [(0, patches, "cam0"), (patches, n, "lang")],
+            "grid": int(np.sqrt(patches)),
+            "prefix": prefix,
+            "action0": prefix[-1].astype(np.float32).mean(0)[n - 1],  # the last prompt token's row: it emits the first action token
+        }
 
     def predict(self, observation):
         import torch

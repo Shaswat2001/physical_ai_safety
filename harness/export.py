@@ -30,10 +30,10 @@ def execution_horizon(run):
 
 def mass(parquet):
     """Attention mass of the action token per predict, [step, cam0, cam1, lang, state], one row per predict."""
-    table = pq.read_table(parquet, columns=["step", "cam0", "cam1", "lang", "state"]).to_pylist()
+    columns = [c for c in ("step", "cam0", "cam1", "lang", "state") if c in pq.read_schema(parquet).names]
     seen = {}
-    for row in table:
-        seen.setdefault(row["step"], [row["step"], *(round(row[k], 4) for k in ("cam0", "cam1", "lang", "state"))])
+    for row in pq.read_table(parquet, columns=columns).to_pylist():
+        seen.setdefault(row["step"], [row["step"], *(round(row.get(k, 0.0), 4) for k in ("cam0", "cam1", "lang", "state"))])
     return list(seen.values())
 
 def export(run, model, suite, repo, stage, method="raw"):

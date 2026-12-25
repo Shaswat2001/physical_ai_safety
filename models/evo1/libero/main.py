@@ -5,9 +5,10 @@ from pathlib import Path
 
 import numpy as np
 import rlmesh.adapters as adapt
+from evo_attention import InternVLFlowAttention
 from vla import VLA, default_device, fetch_code, libero_action
 
-class Evo1(VLA):
+class Evo1(InternVLFlowAttention, VLA):
     native_chunk = 50
     steerable = True
     spec = adapt.ModelSpec(

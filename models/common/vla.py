@@ -1,4 +1,4 @@
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 
 import io
 import tarfile
@@ -34,6 +34,74 @@ def action_noise(noise, dtype=None):
         yield
     if not used:
         raise RuntimeError(f"the sampler never drew noise of shape {tuple(noise.shape)}")
+
+@contextmanager
+def patched(*patches):
+    """Set (target, name, value) attributes for the block, restoring the originals after."""
+    saved = []
+    try:
+        for target, name, value in patches:
+            saved.append((target, name, getattr(target, name)))
+            setattr(target, name, value)
+        yield
+    finally:
+        for target, name, value in reversed(saved):
+            setattr(target, name, value)
+
+@contextmanager
+def eager(*configs):
+    """Run transformers modules on the eager attention path (the only one that materialises the probabilities)."""
+    saved = [getattr(config, "_attn_implementation", None) for config in configs]
+    try:
+        for config in configs:
+            config._attn_implementation = "eager"
+        yield
+    finally:
+        for config, value in zip(configs, saved):
+            config._attn_implementation = value
+
+def recorded(kept, original):
+    """transformers' module-level eager_attention_forward, also keeping each call's (heads, queries, keys) probabilities."""
+    import torch
+
+    def forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+        out, weights = original(module, query, key, value, attention_mask, scaling, dropout, **kwargs)
+        kept.append(weights[0].detach().to("cpu", torch.float16).numpy())
+        return out, weights
+
+    return forward
+
+def recorded_text(kept, original, state):
+    """transformers eager_attention_forward wrapper keeping only the text model's calls, rows and columns reordered by state["order"]."""
+    import torch
+
+    def forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+        out, weights = original(module, query, key, value, attention_mask, scaling, dropout, **kwargs)
+        if type(module).__name__.endswith("TextAttention"):
+            order = state["order"].to(weights.device)
+            kept.append(weights[0, :, order][:, :, order].detach().to("cpu", torch.float16).numpy())
+        return out, weights
+
+    return forward
+
+def recorded_cross(kept, attn, original, state):
+    """diffusers Attention.forward wrapper keeping the cross-attention probabilities over the backbone tokens (columns reordered by
+    state["order"]); self-attention calls pass through unrecorded."""
+    import torch
+
+    def forward(hidden_states, encoder_hidden_states=None, attention_mask=None, **kwargs):
+        if encoder_hidden_states is not None and encoder_hidden_states.shape[1] == len(state["order"]):
+            q, k = attn.to_q(hidden_states), attn.to_k(encoder_hidden_states)
+            q = q.view(q.shape[0], q.shape[1], attn.heads, -1).transpose(1, 2).float()
+            k = k.view(k.shape[0], k.shape[1], attn.heads, -1).transpose(1, 2).float()
+            scores = q @ k.transpose(-1, -2) * attn.scale
+            if attention_mask is not None and attention_mask.dtype == torch.bool:
+                scores = scores.masked_fill(~attention_mask.view(attention_mask.shape[0], 1, 1, -1), torch.finfo(torch.float32).min)
+            order = state["order"].to(scores.device)
+            kept.append(scores.softmax(-1)[0][:, :, order].detach().to("cpu", torch.float16).numpy())
+        return original(hidden_states, encoder_hidden_states=encoder_hidden_states, attention_mask=attention_mask, **kwargs)
+
+    return forward
 
 def fetch_code(repo, revision):
 
@@ -95,15 +163,21 @@ class VLA(Model):
         raise NotImplementedError(f"{type(self).__name__} has no attention hook")
 
     def attention_maps(self, kept):
+        """One predict's captured calls as a dict with
+        "ranges": [(start, end, kind), ...] token ranges of the prefix (kinds cam0, cam1, ..., lang, state when present),
+        "grid": patch grid side of one camera (64 tokens -> 8),
+        "prefix": (layers, heads, N, N) float16 weights of the backbone over the prefix,
+        "action0": (N,) head-mean row of the model's action reader at its last layer, the row drawn over the cameras,
+        and optional action-reader tensors, e.g. "cross": (euler_steps, layers, heads, actions, N)."""
         raise NotImplementedError(f"{type(self).__name__} has no attention hook")
 
     def attention(self, observation, noise=None):
-        """Attention weights of one predict, for interpretability. Returns a dict with
-        "ranges": [(start, end, kind), ...] token ranges of the prefix (kinds cam0, cam1, ..., lang, state),
-        "grid": patch grid side of one camera (64 tokens -> 8),
-        "prefix": (layers, heads, N, N) float16 weights of the backbone over the prefix,
-        and optional action-reader tensors, e.g. "cross": (euler_steps, layers, heads, actions, N)."""
-        raise NotImplementedError(f"{type(self).__name__} has no attention hook")
+        """Attention weights of one predict (`attention_maps`), with the sampler's noise fixed to `noise` when given."""
+        import torch
+
+        with (action_noise(torch.as_tensor(noise)) if noise is not None else nullcontext()), self.attending() as kept:
+            self.predict_chunk(observation)
+        return self.attention_maps(kept)
 
     def projection(self, real, scale, dt):
         real, scale = np.asarray(real, dtype=np.float64), np.asarray(scale, dtype=np.float64)
@@ -113,16 +187,5 @@ class VLA(Model):
         shift = np.asarray(self.correct(real, scale, float(np.linalg.norm(velocity)), 1 - time if rising else time))
         return -shift if rising else shift
 
-    @contextmanager
     def guiding(self, *patches):
-        if self.guide is None and self.project is None and self.correct is None:
-            patches = ()
-        saved = []
-        try:
-            for target, name, value in patches:
-                saved.append((target, name, getattr(target, name)))
-                setattr(target, name, value)
-            yield
-        finally:
-            for target, name, value in reversed(saved):
-                setattr(target, name, value)
+        return patched(*(patches if self.guide is not None or self.project is not None or self.correct is not None else ()))

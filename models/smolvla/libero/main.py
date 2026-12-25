@@ -141,12 +141,14 @@ class SmolVLA(VLA):
             stacked = np.stack([p for p in kept if p.shape[1:] == (q, k)])
             return stacked.reshape(steps, -1, *stacked.shape[1:]) if per_step else stacked
 
+        cross = by_shape(chunk, n, True)
         return {
             "ranges": [(0, 64, "cam0"), (64, 128, "cam1"), (128, 128 + lang, "lang"), (n - 1, n, "state")],
             "grid": 8,
             "prefix": by_shape(n, n),
             "expert_self": by_shape(chunk, n + chunk, True),
-            "cross": by_shape(chunk, n, True),
+            "cross": cross,
+            "action0": cross[-1, -1].astype(np.float32).mean(0)[0],
         }
 
     def attention(self, observation, noise=None):

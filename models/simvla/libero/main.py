@@ -1,8 +1,9 @@
 import sys
+from contextlib import contextmanager
 
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, default_device, fetch_code, libero_action
+from vla import VLA, default_device, eager, fetch_code, libero_action, patched, recorded
 
 class SimVLA(VLA):
     execution_horizon = 5
@@ -50,6 +51,46 @@ class SimVLA(VLA):
         self.processor._image_std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
         self.steps = steps
         print(f"simvla: loaded {checkpoint}@{revision[:7]} on {self.torch_device}")
+
+    @contextmanager
+    def attending(self):
+        """Capture the SmolVLM text model's self-attention (LLaMA eager path) and the action transformer's self-attention over
+        [actions ; prefix] at every Euler step; yields the list of (heads, queries, keys) float16 probabilities."""
+        import torch
+        from transformers.models.llama import modeling_llama
+
+        kept, attention = [], type(self.model.transformer.blocks[0].attn)
+        original = attention.forward
+
+        def forward(attn, x):
+            b, t, _ = x.shape
+            q, k, _ = attn.qkv(x).reshape(b, t, 3, attn.num_heads, attn.head_dim).permute(2, 0, 3, 1, 4).unbind(0)
+            q, k = attn.q_norm(q), attn.k_norm(k)
+            kept.append(((q.float() @ k.float().transpose(-2, -1)) * attn.scale).softmax(-1)[0].to("cpu", torch.float16).numpy())
+            return original(attn, x)
+
+        text = self.model.vlm.model.text_model
+        with eager(text.config), patched((modeling_llama, "eager_attention_forward", recorded(kept, modeling_llama.eager_attention_forward)), (attention, "forward", forward)):
+            yield kept
+
+    def attention_maps(self, kept):
+        """prefix (layers, heads, N, N) over [view tokens ; text]; expert_self (steps, depth, heads, A+N, A+N) over [actions ; prefix];
+        cross = its action rows over the prefix columns."""
+        config, chunk, steps = self.model.vlm.config, self.model.num_actions, self.steps
+        n = kept[0].shape[-1]
+        per_view = (self.processor.image_size // config.vision_config.patch_size) ** 2 // config.scale_factor**2
+        expert = np.stack([p for p in kept if p.shape[-1] == n + chunk])
+        expert = expert.reshape(steps, -1, *expert.shape[1:])
+        cross = expert[..., :chunk, chunk:]
+        row = cross[-1, -1].astype(np.float32).mean(0)[0]
+        return {
+            "ranges": [(0, per_view, "cam0"), (per_view, 2 * per_view, "cam1"), (2 * per_view, n, "lang")],
+            "grid": int(np.sqrt(per_view)),
+            "prefix": np.stack([p for p in kept if p.shape[-1] == n]),
+            "expert_self": expert,
+            "cross": cross,
+            "action0": row / row.sum(),  # the expert row also covers the action tokens; the share over the prefix is what is drawn
+        }
 
     def denoiser(self, observation):
         import torch

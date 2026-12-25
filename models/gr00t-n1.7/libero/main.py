@@ -1,10 +1,11 @@
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, action_noise, libero_action
+from vla import VLA, action_noise, eager, libero_action, patched, recorded_cross, recorded_text
 
 class Gr00tN17(VLA):
     execution_horizon = 8
@@ -60,6 +61,46 @@ class Gr00tN17(VLA):
             "video": {key: np.asarray(observation[key], dtype=np.uint8)[None, None] for key in ("image", "wrist_image")},
             "state": {key: state[None, None, part] for key, part in self.state_slices.items()},
             "language": {self.language_key: [[observation["instruction"]]]},
+        }
+
+    @contextmanager
+    def attending(self):
+        """Capture the backbone text model's self-attention (eager path, positions reordered to [cam0 ; cam1 ; text]) and the DiT's
+        cross-attention from [state ; actions] to the backbone tokens at every denoising step (self-attention blocks skipped)."""
+        import torch
+        from importlib import import_module
+
+        kept, backbone, head = [], self.policy.model.backbone, self.policy.model.action_head
+        modeling, backbone_forward, state = import_module(type(backbone.model).__module__), backbone.forward, {}
+
+        def recorded(vl_input):
+            ids = vl_input["input_ids"][0].cpu()
+            image = ids == backbone.model.config.image_token_id
+            cameras = torch.nonzero(image).flatten()
+            state["order"], state["per_view"] = torch.cat([cameras, torch.nonzero(~image).flatten()]), len(cameras) // 2
+            return backbone_forward(vl_input)
+
+        patches = [(modeling, "eager_attention_forward", recorded_text(kept, modeling.eager_attention_forward, state)), (backbone, "forward", recorded)]
+        patches += [(block.attn1, "forward", recorded_cross(kept, block.attn1, block.attn1.forward, state)) for block in head.model.transformer_blocks]
+        with eager(backbone.model.config, backbone.model.config.text_config), patched(*patches):
+            yield kept
+        self._layout = state["per_view"]
+
+    def attention_maps(self, kept):
+        per_view, head = self._layout, self.policy.model.action_head
+        steps = head.num_inference_timesteps
+        prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
+        cross = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])
+        cross = cross.reshape(steps, -1, *cross.shape[1:])
+        n = prefix.shape[-1]
+        return {
+            "ranges": [(0, per_view, "cam0"), (per_view, 2 * per_view, "cam1"), (2 * per_view, n, "lang")],
+            "grid": int(np.sqrt(per_view)),
+            "prefix": prefix,
+            "cross": cross,
+            # query rows are [state ; actions]; cross blocks alternate between image-only and text-only keys, so the drawn row is the
+            # mean over the final step's cross blocks rather than the last one alone
+            "action0": cross[-1].astype(np.float32).mean((0, 1))[1],
         }
 
     def denoiser(self, observation):

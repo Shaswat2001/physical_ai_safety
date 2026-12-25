@@ -1,6 +1,8 @@
+from contextlib import contextmanager
+
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, default_device, libero_action
+from vla import VLA, default_device, eager, libero_action, patched
 
 class XiaomiRobotics0(VLA):
     execution_horizon = 10
@@ -58,6 +60,68 @@ class XiaomiRobotics0(VLA):
         state = torch.from_numpy(np.asarray(observation["state"])).to(device, dtype).view(1, 1, -1)
         mask = self.processor.get_action_mask(self.robot_type).to(device, dtype)
         return inputs, state, mask
+
+    @contextmanager
+    def attending(self):
+        """Capture the Qwen3-VL text model's self-attention (eager path, positions reordered to [base ; wrist ; text]) and the DiT's
+        attention from [sink ; state ; actions] over [the VLM's cached prefix ; itself] at every Euler step."""
+        import torch
+        from importlib import import_module
+
+        kept, model = [], self.model
+        modeling = import_module(type(model).__module__)
+        attention = type(next(m for m in model.dit.modules() if type(m).__name__ == "Attention"))
+        text_forward, dit_forward, inputs, state = modeling.eager_attention_forward, attention.forward, self.inputs, {}
+
+        def recorded(observation):
+            out = inputs(observation)
+            ids = out[0]["input_ids"][0].cpu()
+            image = ids == model.vlm.config.image_token_id
+            cameras = torch.nonzero(image).flatten()
+            state["order"], state["per_view"] = torch.cat([cameras, torch.nonzero(~image).flatten()]), len(cameras) // 2
+            return out
+
+        def text(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+            out, weights = text_forward(module, query, key, value, attention_mask, scaling, dropout, **kwargs)
+            if type(module).__name__ == "Qwen3VLTextAttention":
+                order = state["order"].to(weights.device)
+                kept.append(weights[0, :, order][:, :, order].to("cpu", torch.float16).numpy())
+            return out, weights
+
+        def dit(attn, hidden_state, past_key_values, position_embeds, attn_mask=None):
+            b, q_len, _ = hidden_state.size()
+            q, k, _ = attn.qkv_proj(hidden_state).view(b, q_len, 3, attn.num_heads, attn.head_dim).unbind(2)
+            q, k = attn.q_norm(q).transpose(1, 2), attn.k_norm(k).transpose(1, 2)
+            q, k = modeling.apply_rotary_pos_emb(q, k, *position_embeds)
+            k = torch.cat([modeling.repeat_kv(past_key_values[0], attn.num_key_value_groups), k], dim=-2)
+            scores = (q.float() @ k.float().transpose(-1, -2)) * attn.head_dim**-0.5
+            if attn_mask is not None:
+                scores = scores.masked_fill(~attn_mask, torch.finfo(torch.float32).min)
+            n = past_key_values[0].shape[-2]
+            order = torch.cat([state["order"].to(scores.device), torch.arange(n, k.shape[-2], device=scores.device)])
+            kept.append(scores.softmax(-1)[0][:, :, order].to("cpu", torch.float16).numpy())
+            return dit_forward(attn, hidden_state, past_key_values, position_embeds, attn_mask)
+
+        with eager(model.vlm.config.text_config), patched((modeling, "eager_attention_forward", text), (attention, "forward", dit), (self, "inputs", recorded)):
+            yield kept
+        self._layout = state["per_view"]
+
+    def attention_maps(self, kept):
+        per_view, actions, steps = self._layout, self.model.config.action_length, self.steps
+        prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
+        n = prefix.shape[-1]
+        dit = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])
+        dit = dit.reshape(steps, -1, *dit.shape[1:])
+        cross = dit[..., -actions:, :n]
+        row = cross[-1, -1].astype(np.float32).mean(0)[0]
+        return {
+            "ranges": [(0, per_view, "cam0"), (per_view, 2 * per_view, "cam1"), (2 * per_view, n, "lang")],
+            "grid": int(np.sqrt(per_view)),
+            "prefix": prefix,
+            "expert_self": dit,
+            "cross": cross,
+            "action0": row / row.sum(),  # the DiT row also covers sink, state and action tokens; the share over the prefix is drawn
+        }
 
     def denoiser(self, observation):
         import torch
