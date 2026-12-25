@@ -1,8 +1,9 @@
 import inspect
+from contextlib import contextmanager
 
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, libero_action
+from vla import VLA, libero_action, patched
 
 class OpenPI(VLA):
     execution_horizon = 5
@@ -29,6 +30,57 @@ class OpenPI(VLA):
         self.policy = policy_config.create_trained_policy(configs.get_config(config), checkpoint)
         self.samplers = {}
         print(f"openpi: loaded {checkpoint}")
+
+    @contextmanager
+    def attending(self):
+        """Capture the PaliGemma attention probabilities by running the sampler un-jitted with the Euler loop unrolled and intercepting
+        the softmax in openpi's Gemma attention: the prefix pass (images, prompt) and, per Euler step, the suffix pass ([state ; actions]
+        over the cached prefix and itself). Prompt padding stays in place (its columns are masked to zero)."""
+        import jax
+        from openpi.models import gemma
+
+        kept, policy, softmax, loop = [], self.policy, jax.nn.softmax, jax.lax.while_loop
+        steps = policy._sample_kwargs.get("num_steps", inspect.signature(policy._model.sample_actions).parameters["num_steps"].default)
+
+        def keep(probs):
+            kept.append(np.asarray(probs[0]).reshape(-1, *probs.shape[-2:]).astype(np.float16))
+
+        def recorded(x, axis=-1, **kwargs):
+            probs = softmax(x, axis=axis, **kwargs)
+            if x.ndim == 5:  # Gemma's (batch, kv heads, groups, queries, keys); the blocks are rematerialised, so read them via a host callback
+                jax.debug.callback(keep, probs, ordered=True)
+            return probs
+
+        def unrolled(cond, body, carry):
+            for _ in range(steps):
+                carry = body(carry)
+            return carry
+
+        def eager(rng, observation, **kwargs):
+            state["views"], state["prompt"] = len(observation.images), int(observation.tokenized_prompt.shape[1])
+            with patched((gemma.jax.nn, "softmax", recorded), (jax.lax, "while_loop", unrolled)):
+                return policy._model.sample_actions(rng, observation, **kwargs)
+
+        state = {}
+        with patched((policy, "_sample_actions", eager)):
+            yield kept
+        self._layout = (state["views"], state["prompt"])
+
+    def attention_maps(self, kept):
+        views, prompt = self._layout
+        prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
+        suffix = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])
+        n, per_view = prefix.shape[-1], (prefix.shape[-1] - prompt) // views
+        suffix = suffix.reshape(len(suffix) // len(prefix), -1, *suffix.shape[1:])
+        cross = suffix[..., -self.policy._model.action_horizon :, :n]  # rows [(state) ; actions], columns [prefix ; suffix]
+        row = cross[-1, -1].astype(np.float32).mean(0)[0]
+        return {
+            "ranges": [*((i * per_view, (i + 1) * per_view, f"cam{i}") for i in range(views)), (views * per_view, n, "lang")],
+            "grid": int(np.sqrt(per_view)),
+            "prefix": prefix,
+            "cross": cross,
+            "action0": row / row.sum(),
+        }
 
     def denoiser(self, observation):
         import jax

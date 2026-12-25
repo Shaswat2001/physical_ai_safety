@@ -2,6 +2,7 @@
 and the rows worth keeping (expert action-0 cross row per cross layer, VLM state row and instruction-mean row per layer) in a parquet."""
 
 import argparse
+import importlib
 import json
 import sys
 import time
@@ -72,12 +73,22 @@ class Overlay(RunHooks):
     def on_run_end(self, result):
         self.capture.__exit__(None, None, None)
 
+def load_model(name, env, suite):
+    """Any wrapper from repro.SERVICES, in-process (the way methods/corgi does), with its per-suite checkpoint when it has one."""
+    from harness import repro
+
+    folder, target = repro.SERVICES[name]
+    sys.path[:0] = [str(root / folder), str(root / "models/common")]
+    module, cls = target.split(":")
+    args = repro.model_args(argparse.Namespace(model=name, env=env, suite=suite))
+    return getattr(importlib.import_module(module), cls).from_config(**json.loads(args[1]) if args else {})
+
 def main():
-    from common import load_smolvla
     from harness import eval as evaluate
     from harness import repro
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="smolvla", choices=[name for name, (folder, *_) in repro.SERVICES.items() if folder.startswith("models/")])
     parser.add_argument("--env", default="safelibero")
     parser.add_argument("--suite", help="defaults to the env's own default suite")
     parser.add_argument("--tasks", type=int, nargs="+")
@@ -90,9 +101,9 @@ def main():
     args = parser.parse_args()
     spec = repro.describe(args.env)
     args.suite = args.suite or repro.options(spec).get("task_suite", {}).get("default")
-    out = args.out or root / f"runs/interp-{args.env}-{args.suite}"
+    out = args.out or root / f"runs/interp-{args.model}-{args.env}-{args.suite}"
     out.mkdir(parents=True, exist_ok=True)
-    model, start = load_smolvla(), time.monotonic()
+    model, start = load_model(args.model, args.env, args.suite), time.monotonic()
     for tag, kwargs in repro.cells(args, spec):
         if (out / f"task-{tag}" / "summary.json").exists():
             continue

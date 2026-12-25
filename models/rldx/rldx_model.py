@@ -1,5 +1,7 @@
+from contextlib import contextmanager
+
 import numpy as np
-from vla import VLA, action_noise
+from vla import VLA, action_noise, patched
 
 class RLDX(VLA):
     steerable = True
@@ -21,6 +23,79 @@ class RLDX(VLA):
         policy = RLDXPolicy(embodiment_tag=EmbodimentTag.GENERAL_EMBODIMENT, model_path=path, device="cuda", strict=True)
         self.policy = RLDXSimPolicyWrapper(policy, strict=False)
         print(f"{type(self).__name__.lower()}: loaded {checkpoint}@{revision[:7]} on cuda")
+
+    @contextmanager
+    def attending(self):
+        """Capture the backbone text model's self-attention (eager path) over [prompt ; cognition tokens]. The action head only sees
+        the cognition tokens the backbone appends, so those rows are the action reader. Each camera arrives as a short video; positions
+        are reordered to [latest frame group of cam0 ; of cam1 ; the rest of the prompt ; cognition tokens]."""
+        import torch
+        kept, backbone, state = [], self.policy.policy.model.backbone, {}
+        qwen, forward = backbone.qwen_model, backbone.forward
+        config = qwen.model.config
+
+        def recorded(vl_input):
+            ids = vl_input["input_ids"][0].cpu()
+            key = "video" if "video_grid_thw" in vl_input else "image"
+            positions = torch.nonzero(ids == getattr(config, f"{key}_token_id")).flatten()
+            grids = vl_input[f"{key}_grid_thw"].reshape(-1, 3).cpu().tolist()
+            merge = config.vision_config.spatial_merge_size
+            blocks, start = [], 0
+            for t, h, w in grids:
+                count, group = t * h * w // merge**2, h * w // merge**2
+                blocks.append(positions[start + count - group : start + count])  # the latest frame group of this block
+                start += count
+            views = len(self.spec.input) - sum(1 for f in self.spec.input.values() if type(f).__name__ != "Image")
+            per_camera = len(blocks) // views
+            cameras = [blocks[(i + 1) * per_camera - 1] for i in range(views)]  # shortcut: frames assumed grouped per camera, latest last
+            rest = torch.ones(len(ids) + backbone.n_cog_tokens, dtype=torch.bool)
+            for cam in cameras:
+                rest[cam] = False
+            rest[len(ids) :] = False
+            state["order"] = torch.cat([*cameras, torch.nonzero(rest).flatten(), torch.arange(len(ids), len(ids) + backbone.n_cog_tokens)])
+            state["per_view"], state["views"], state["side"] = len(cameras[0]), views, int(grids[0][1]) // merge
+            return forward(vl_input)
+
+        # the backbone's layer wrapper rewrites 2-D attention masks and compresses visual tokens in deeper layers, so instead of forcing the
+        # eager path, the registered attention interface is wrapped and only full-length (pre-compression) layers are kept
+        from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+        name = config.text_config._attn_implementation
+        interface = ALL_ATTENTION_FUNCTIONS[name]
+
+        def recording(module, query, key, value, attention_mask, *args, **kwargs):
+            if type(module).__name__.endswith("TextAttention") and key.shape[-2] == len(state["order"]):
+                k = key.repeat_interleave(query.shape[1] // key.shape[1], dim=1)
+                scores = ((query.float() @ k.float().transpose(-1, -2)) * float(kwargs.get("scaling") or module.scaling)).float()
+                low = torch.finfo(torch.float32).min
+                if attention_mask is not None:
+                    mask = attention_mask[:, :, :, : key.shape[-2]]
+                    scores = scores.masked_fill(~mask, low) if mask.dtype == torch.bool else scores + mask.float()
+                elif kwargs.get("is_causal", True):
+                    scores = scores.masked_fill(torch.ones_like(scores[0, 0], dtype=torch.bool).triu(1), low)
+                order = state["order"].to(scores.device)
+                kept.append(scores.softmax(-1)[0][:, order][:, :, order].to("cpu", torch.float16).numpy())
+            return interface(module, query, key, value, attention_mask, *args, **kwargs)
+
+        ALL_ATTENTION_FUNCTIONS[name] = recording
+        try:
+            with patched((backbone, "forward", recorded)):
+                yield kept
+        finally:
+            ALL_ATTENTION_FUNCTIONS[name] = interface
+        self._layout = (state["per_view"], state["views"], state["side"])
+
+    def attention_maps(self, kept):
+        per_view, views, side = self._layout
+        cog = self.policy.policy.model.backbone.n_cog_tokens
+        prefix = np.stack(kept)
+        n = prefix.shape[-1]
+        return {
+            "ranges": [*((i * per_view, (i + 1) * per_view, f"cam{i}") for i in range(views)), (views * per_view, n - cog, "lang"), (n - cog, n, "act")],
+            "grid": side,
+            "prefix": prefix,
+            "action0": prefix[-1].astype(np.float32).mean(0)[n - cog :].mean(0),  # cognition rows of the deepest uncompressed layer
+        }
 
     def on_episode_end(self):
         self.policy.policy.registry.drop("default")

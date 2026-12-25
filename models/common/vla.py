@@ -71,13 +71,14 @@ def recorded(kept, original):
 
     return forward
 
-def recorded_text(kept, original, state):
-    """transformers eager_attention_forward wrapper keeping only the text model's calls, rows and columns reordered by state["order"]."""
+def recorded_text(kept, original, state, suffix="TextAttention"):
+    """transformers eager_attention_forward wrapper keeping only the text model's calls (attention classes named *suffix), rows and
+    columns reordered by state["order"]."""
     import torch
 
     def forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
         out, weights = original(module, query, key, value, attention_mask, scaling, dropout, **kwargs)
-        if type(module).__name__.endswith("TextAttention"):
+        if type(module).__name__.endswith(suffix):
             order = state["order"].to(weights.device)
             kept.append(weights[0, :, order][:, :, order].detach().to("cpu", torch.float16).numpy())
         return out, weights

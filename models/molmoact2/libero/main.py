@@ -1,8 +1,9 @@
 import itertools
+from contextlib import contextmanager
 
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, default_device, libero_action
+from vla import VLA, default_device, eager, libero_action, patched, recorded_text
 
 class MolmoAct2(VLA):
     execution_horizon = 10
@@ -49,6 +50,72 @@ class MolmoAct2(VLA):
             num_steps=self.steps,
             normalize_language=True,
         )
+
+    @contextmanager
+    def attending(self):
+        """Capture the language model's self-attention (eager path) and the action expert's cross-attention from the action tokens to the
+        cached prompt at every Euler step. Prompt positions are reordered to [global crop of image 1 ; global crop of image 2 ; the rest]
+        (Molmo tiles each image into a low-res global crop plus high-res crops, with row-separator tokens; the global crops are drawn)."""
+        import torch
+        from importlib import import_module
+
+        kept, model, expert, state = [], self.model, self.model.model._require_action_expert(), {}
+        config, modeling, processor = model.config, import_module(type(model).__module__), self.processor
+        cross_class, graphs = type(expert.blocks[0].cross_attn), model.model.action_cuda_graph_manager
+        cross_attention, set_enabled = cross_class._attention, graphs.set_enabled
+
+        class Recording:
+            """The processor, also keeping the prompt's token ids."""
+
+            def __call__(self, *args, **kwargs):
+                out = processor(*args, **kwargs)
+                ids = out["input_ids"][0].cpu()
+                starts = torch.nonzero((ids == config.image_start_token_id) | (ids == config.low_res_image_start_token_id)).flatten().tolist()
+                ends = torch.nonzero(ids == config.image_end_token_id).flatten().tolist()
+                blocks = [(s, next(e for e in ends if e > s)) for s in starts]
+                # tiled images open with a low-res global crop; single-crop images have one block, which is the whole view
+                first = [(s, e) for s, e in blocks if ids[s] == config.low_res_image_start_token_id] or blocks
+                cameras = [torch.nonzero(ids[s:e] == config.image_patch_id).flatten() + s for s, e in first]
+                rows = [int((ids[s:e] == config.image_col_id).sum()) for s, e in first]
+                rest = torch.ones(len(ids), dtype=torch.bool)
+                for cam in cameras:
+                    rest[cam] = False
+                state["order"] = torch.cat([*cameras, torch.nonzero(rest).flatten()])
+                state["views"], state["rows"] = [len(cam) for cam in cameras], rows
+                return out
+
+            def __getattr__(self, name):
+                return getattr(processor, name)
+
+        def attention(attn, q, k, v, *, attn_mask=None):
+            scores = (q.transpose(1, 2).float() @ k.transpose(1, 2).float().transpose(-1, -2)) * attn.head_dim**-0.5
+            if attn_mask is not None:
+                scores = scores + attn_mask.float()
+            order = state["order"].to(scores.device)
+            kept.append(scores.softmax(-1)[0][:, :, order].to("cpu", torch.float16).numpy())
+            return cross_attention(attn, q, k, v, attn_mask=attn_mask)
+
+        configs = [config, *(value for value in vars(config).values() if hasattr(value, "_attn_implementation"))]
+        patches = [(modeling, "eager_attention_forward", recorded_text(kept, modeling.eager_attention_forward, state, "MolmoAct2Attention")),
+                   (cross_class, "_attention", attention), (self, "processor", Recording()), (graphs, "set_enabled", lambda enabled: set_enabled(False))]
+        with eager(*configs), patched(*patches):
+            yield kept
+        self._layout = (state["views"], state["rows"])
+
+    def attention_maps(self, kept):
+        views, rows = self._layout
+        prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
+        cross = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])
+        cross = cross.reshape(self.steps, -1, *cross.shape[1:])
+        n, bounds = prefix.shape[-1], np.cumsum([0, *views])
+        row = cross[-1, -1].astype(np.float32).mean(0)[0]
+        return {
+            "ranges": [*((int(bounds[i]), int(bounds[i + 1]), f"cam{i}") for i in range(len(views))), (int(bounds[-1]), n, "lang")],
+            "grid": views[0] // rows[0] if rows[0] else int(np.sqrt(views[0])),  # shortcut: assumes a square global crop when row tokens are off
+            "prefix": prefix,
+            "cross": cross,
+            "action0": row / row.sum(),
+        }
 
     def denoiser(self, observation):
         import torch

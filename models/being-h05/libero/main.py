@@ -1,8 +1,9 @@
 import sys
+from contextlib import contextmanager
 
 import numpy as np
 import rlmesh.adapters as adapt
-from vla import VLA, action_noise, fetch_code, libero_action
+from vla import VLA, action_noise, fetch_code, libero_action, patched
 
 class BeingH05(VLA):
     execution_horizon = 8
@@ -50,6 +51,55 @@ class BeingH05(VLA):
         )
         self.action_keys = action_keys
         print(f"being-h05: loaded {checkpoint}@{revision[:7]} on {self.policy.device}")
+
+    @contextmanager
+    def attending(self):
+        """Capture the packed mixture-of-transformers attention (flex attention with a block mask, re-evaluated densely from its mask_mod)
+        over the whole packed sequence reordered to [frame tokens per view ; text ; state ; action tokens]. The first Euler step keeps every
+        layer's full matrix (the prefix rows do not change between steps); later steps keep the action rows only."""
+        import torch
+        from importlib import import_module
+
+        policy, model, kept, state = self.policy, self.policy.model, [], {}
+        layers = model.language_model.model.layers
+        navit = import_module(type(layers[0].self_attn).__module__)
+        flex, get_action = navit.flex_attention, model.get_action
+
+        def recorded(**kwargs):
+            vit, text, st, act = (kwargs[key].cpu() for key in ("packed_vit_token_indexes", "packed_text_indexes", "packed_state_indexes", "packed_action_indexes"))
+            state.update(order=torch.cat([vit, text, st, act]), per_view=policy.num_image_token, views=len(vit) // policy.num_image_token, actions=len(act), layers=len(layers), calls=0)
+            return get_action(**kwargs)
+
+        def attention(q, k, v, *args, block_mask=None, **kwargs):
+            order = state["order"].to(q.device)
+            qs, ks = q[0, :, order].float(), k[0, :, order].float()
+            if ks.shape[0] != qs.shape[0]:
+                ks = ks.repeat_interleave(qs.shape[0] // ks.shape[0], dim=0)
+            scores = qs @ ks.transpose(-1, -2) * q.shape[-1] ** -0.5
+            zero = torch.zeros((), dtype=torch.long, device=q.device)
+            allowed = block_mask.mask_mod(zero, zero, order.view(-1, 1), order.view(1, -1))
+            probs = scores.masked_fill(~allowed, torch.finfo(torch.float32).min).softmax(-1)
+            kept.append((probs if state["calls"] < state["layers"] else probs[:, -state["actions"] :]).to("cpu", torch.float16).numpy())
+            state["calls"] += 1
+            return flex(q, k, v, *args, block_mask=block_mask, **kwargs)
+
+        with patched((navit, "flex_attention", attention), (model, "get_action", recorded)):
+            yield kept
+        self._layout = (state["per_view"], state["views"], state["actions"], state["layers"])
+
+    def attention_maps(self, kept):
+        per_view, views, actions, layers = self._layout
+        prefix = np.stack([p for p in kept if p.shape[-2] == p.shape[-1]])
+        later = [p for p in kept if p.shape[-2] != p.shape[-1]]
+        cross = np.concatenate([prefix[None, :, :, -actions:], np.stack(later).reshape(-1, layers, *later[0].shape)] if later else [prefix[None, :, :, -actions:]])
+        n = prefix.shape[-1]
+        return {
+            "ranges": [*((i * per_view, (i + 1) * per_view, f"cam{i}") for i in range(views)), (views * per_view, n - actions - 1, "lang"), (n - actions - 1, n - actions, "state"), (n - actions, n, "act")],
+            "grid": int(np.sqrt(per_view)),
+            "prefix": prefix,
+            "cross": cross,
+            "action0": cross[-1, -1].astype(np.float32).mean(0)[0],
+        }
 
     def post(self, unified):
         policy = self.policy
