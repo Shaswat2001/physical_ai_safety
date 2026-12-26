@@ -66,7 +66,7 @@ def main():
         from overlay import load_model
 
         downs, head, tokenizer = load_model(args.model, args.env, args.suite).ffn_library()
-        downs, head = [w.detach().cpu() for w in downs], head.detach().cpu()
+        downs, head = [m.weight.detach().cpu() for m in downs], head.detach().cpu()
         layers, ids, logits, embeddings = library(downs, head)
         words = [[tokenizer.decode([t]) for t in row] for row in ids.tolist()]
         per_layer = len(downs[0].T)

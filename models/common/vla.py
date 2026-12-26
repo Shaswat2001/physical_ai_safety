@@ -173,9 +173,34 @@ class VLA(Model):
         raise NotImplementedError(f"{type(self).__name__} has no attention hook")
 
     def ffn_library(self):
-        """(per-layer down_proj weights (hidden, neurons), lm_head weight (vocab, hidden), tokenizer) of the language backbone,
-        for the FFN neuron library of interp/neurons.py (Häon et al. 2025)."""
+        """(per-layer down_proj modules of the language backbone, lm_head weight (vocab, hidden), tokenizer), for the FFN neuron
+        library of interp/neurons.py and the steering hook below (Häon et al. 2025)."""
         raise NotImplementedError(f"{type(self).__name__} exposes no FFN library")
+
+    @contextmanager
+    def steering(self):
+        """Arm the neuron steering of Häon et al. 2025 for a run: yields a knob {"alpha": float | None, "neurons": {layer: [i, ...]}}.
+        While alpha is set, those FFN activations (the down_proj inputs, every token) are overwritten with alpha."""
+        import torch
+
+        knob, handles = {"alpha": None, "neurons": {}}, []
+
+        def hook(layer):
+            def pre(module, inputs):
+                if knob["alpha"] is None or layer not in knob["neurons"]:
+                    return None
+                x = inputs[0].clone()
+                x[..., knob["neurons"][layer]] = knob["alpha"]
+                return (x,) + tuple(inputs[1:])
+            return pre
+
+        try:
+            for layer, module in enumerate(self.ffn_library()[0]):
+                handles.append(module.register_forward_pre_hook(hook(layer)))
+            yield knob
+        finally:
+            for handle in handles:
+                handle.remove()
 
     def attention(self, observation, noise=None):
         """Attention weights of one predict (`attention_maps`), with the sampler's noise fixed to `noise` when given."""

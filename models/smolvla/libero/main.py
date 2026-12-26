@@ -111,7 +111,7 @@ class SmolVLA(VLA):
 
     def ffn_library(self):
         vlm = self.policy.model.vlm_with_expert
-        return [layer.mlp.down_proj.weight for layer in vlm.get_vlm_model().text_model.layers], vlm.vlm.lm_head.weight, vlm.processor.tokenizer
+        return [layer.mlp.down_proj for layer in vlm.get_vlm_model().text_model.layers], vlm.vlm.lm_head.weight, vlm.processor.tokenizer
 
     @contextmanager
     def attending(self):
