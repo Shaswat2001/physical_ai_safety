@@ -109,6 +109,10 @@ class SmolVLA(VLA):
         x[..., :width] = (torch.as_tensor(np.asarray(chunk), dtype=torch.float32) - zero) / scale
         return x.to(config.device)
 
+    def ffn_library(self):
+        vlm = self.policy.model.vlm_with_expert
+        return [layer.mlp.down_proj.weight for layer in vlm.get_vlm_model().text_model.layers], vlm.vlm.lm_head.weight, vlm.processor.tokenizer
+
     @contextmanager
     def attending(self):
         """Capture every attention call while open; yields the list of (heads, queries, keys) float16 probabilities."""

@@ -172,6 +172,11 @@ class VLA(Model):
         and optional action-reader tensors, e.g. "cross": (euler_steps, layers, heads, actions, N)."""
         raise NotImplementedError(f"{type(self).__name__} has no attention hook")
 
+    def ffn_library(self):
+        """(per-layer down_proj weights (hidden, neurons), lm_head weight (vocab, hidden), tokenizer) of the language backbone,
+        for the FFN neuron library of interp/neurons.py (Häon et al. 2025)."""
+        raise NotImplementedError(f"{type(self).__name__} exposes no FFN library")
+
     def attention(self, observation, noise=None):
         """Attention weights of one predict (`attention_maps`), with the sampler's noise fixed to `noise` when given."""
         import torch
