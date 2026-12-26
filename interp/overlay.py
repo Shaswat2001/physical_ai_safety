@@ -23,7 +23,7 @@ def rows_of(maps):
     an expert), the state token's row and the instruction mean per backbone layer (when those tokens exist)."""
     ranges, prefix = {kind: (s, e) for s, e, kind in maps["ranges"]}, maps["prefix"].astype(np.float32).mean(1)
     out = [("cross_action0", layer, row[0]) for layer, row in enumerate(maps["cross"][-1].astype(np.float32).mean(1))] if "cross" in maps else []
-    if "state" in ranges:
+    if "state" in ranges and ranges["state"][0] < prefix.shape[-1]:  # some models hold the state token outside the backbone
         out += [("prefix_state", layer, row[ranges["state"][0]]) for layer, row in enumerate(prefix)]
     if "lang" in ranges:
         out += [("prefix_lang", layer, row[slice(*ranges["lang"])].mean(0)) for layer, row in enumerate(prefix)]
