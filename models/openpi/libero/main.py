@@ -58,12 +58,12 @@ class OpenPI(VLA):
                     state["jit"] = nnx_utils.module_jit(policy._model.sample_actions)  # traced once with the callbacks in place
                 return state["jit"](rng, observation, **kwargs)
 
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with patched((policy, "_sample_actions", sample)):
             yield kept
-        self._layout = (state["views"], state["prompt"])
 
     def attention_maps(self, kept):
-        views, prompt = self._layout
+        views, prompt = self._layout["views"], self._layout["prompt"]
         prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
         suffix = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])
         n, per_view = prefix.shape[-1], (prefix.shape[-1] - prompt) // views

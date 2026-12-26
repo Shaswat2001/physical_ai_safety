@@ -77,16 +77,16 @@ class RLDX(VLA):
                 kept.append(scores.softmax(-1)[0][:, order][:, :, order].to("cpu", torch.float16).numpy())
             return interface(module, query, key, value, attention_mask, *args, **kwargs)
 
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         ALL_ATTENTION_FUNCTIONS[name] = recording
         try:
             with patched((backbone, "forward", recorded)):
                 yield kept
         finally:
             ALL_ATTENTION_FUNCTIONS[name] = interface
-        self._layout = (state["per_view"], state["views"], state["side"])
 
     def attention_maps(self, kept):
-        per_view, views, side = self._layout
+        per_view, views, side = (self._layout[k] for k in ("per_view", "views", "side"))
         cog = self.policy.policy.model.backbone.n_cog_tokens
         prefix = np.stack(kept)
         n = prefix.shape[-1]

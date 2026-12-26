@@ -49,12 +49,12 @@ class InternVLFlowAttention:
         patches = [(language, "forward", language_forward), (embedder, "_prepare_and_fuse_embeddings", fused), (decoder, "_attn_implementation", "eager"), (decoder.config, "_attn_implementation", "eager")]
         patches += [(layer.self_attn, "forward", types.MethodType(eager.forward, layer.self_attn)) for layer in decoder.layers]
         patches += [(block.attn, "forward", cross(block.attn.forward)) for block in head.transformer_blocks]
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with patched(*patches):
             yield kept
-        self._layout = (state["per_view"], state["views"])
 
     def attention_maps(self, kept):
-        per_view, views = self._layout
+        per_view, views = self._layout["per_view"], self._layout["views"]
         steps, horizon = self.model.action_head.config.num_inference_timesteps, self.model.action_head.horizon
         prefix = np.stack([p for p in kept if p.ndim == 3 and p.shape[-1] == p.shape[-2]])
         cross = np.stack([p for p in kept if p.shape[-2] == horizon])

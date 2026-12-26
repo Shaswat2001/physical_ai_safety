@@ -98,12 +98,12 @@ class MolmoAct2(VLA):
         configs = [config, *(value for value in vars(config).values() if hasattr(value, "_attn_implementation"))]
         patches = [(modeling, "eager_attention_forward", recorded_text(kept, modeling.eager_attention_forward, state, "MolmoAct2Attention")),
                    (cross_class, "_attention", attention), (self, "processor", Recording()), (graphs, "set_enabled", lambda enabled: set_enabled(False))]
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with eager(*configs), patched(*patches):
             yield kept
-        self._layout = (state["views"], state["rows"])
 
     def attention_maps(self, kept):
-        views, rows = self._layout
+        views, rows = self._layout["views"], self._layout["rows"]
         prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
         cross = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])
         cross = cross.reshape(self.steps, -1, *cross.shape[1:])

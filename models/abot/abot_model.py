@@ -55,12 +55,12 @@ class ABot(VLA):
 
         patches = [(modeling, "eager_attention_forward", recorded_text(kept, modeling.eager_attention_forward, state)), (interface, "build_qwenvl_inputs", built)]
         patches += [(block.attn1, "forward", recorded_cross(kept, block.attn1, block.attn1.forward, state)) for block in head.model.transformer_blocks]
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with eager(vl.config, vl.config.text_config), patched(*patches):
             yield kept
-        self._layout = (state["per_view"], state["views"])
 
     def attention_maps(self, kept):
-        per_view, views = self._layout
+        per_view, views = self._layout["per_view"], self._layout["views"]
         head = self.model.action_model
         prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
         cross = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])

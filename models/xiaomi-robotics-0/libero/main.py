@@ -102,12 +102,12 @@ class XiaomiRobotics0(VLA):
             kept.append(scores.softmax(-1)[0][:, :, order].to("cpu", torch.float16).numpy())
             return dit_forward(attn, hidden_state, past_key_values, position_embeds, attn_mask)
 
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with eager(model.vlm.config.text_config), patched((modeling, "eager_attention_forward", text), (attention, "forward", dit), (self, "inputs", recorded)):
             yield kept
-        self._layout = state["per_view"]
 
     def attention_maps(self, kept):
-        per_view, actions, steps = self._layout, self.model.config.action_length, self.steps
+        per_view, actions, steps = self._layout["per_view"], self.model.config.action_length, self.steps
         prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
         n = prefix.shape[-1]
         dit = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])

@@ -57,12 +57,12 @@ class StarVLA(VLA):
             return out, weights
 
         original = modeling.eager_attention_forward
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with eager(vl.config, vl.config.text_config), patched((modeling, "eager_attention_forward", forward), (interface, "build_qwenvl_inputs", built)):
             yield kept
-        self._layout = (state["per_view"], state["views"], state["actions"])
 
     def attention_maps(self, kept):
-        per_view, views, actions = self._layout
+        per_view, views, actions = (self._layout[k] for k in ("per_view", "views", "actions"))
         prefix = np.stack(kept)
         n = prefix.shape[-1]
         return {

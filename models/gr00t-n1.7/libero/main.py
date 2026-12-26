@@ -82,12 +82,12 @@ class Gr00tN17(VLA):
 
         patches = [(modeling, "eager_attention_forward", recorded_text(kept, modeling.eager_attention_forward, state)), (backbone, "forward", recorded)]
         patches += [(block.attn1, "forward", recorded_cross(kept, block.attn1, block.attn1.forward, state)) for block in head.model.transformer_blocks]
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with eager(backbone.model.config, backbone.model.config.text_config), patched(*patches):
             yield kept
-        self._layout = state["per_view"]
 
     def attention_maps(self, kept):
-        per_view, head = self._layout, self.policy.model.action_head
+        per_view, head = self._layout["per_view"], self.policy.model.action_head
         steps = head.num_inference_timesteps
         prefix = np.stack([p for p in kept if p.shape[-1] == p.shape[-2]])
         cross = np.stack([p for p in kept if p.shape[-1] != p.shape[-2]])

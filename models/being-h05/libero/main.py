@@ -83,12 +83,12 @@ class BeingH05(VLA):
             state["calls"] += 1
             return flex(q, k, v, *args, block_mask=block_mask, **kwargs)
 
+        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         with patched((navit, "flex_attention", attention), (model, "get_action", recorded)):
             yield kept
-        self._layout = (state["per_view"], state["views"], state["actions"], state["layers"])
 
     def attention_maps(self, kept):
-        per_view, views, actions, layers = self._layout
+        per_view, views, actions, layers = (self._layout[k] for k in ("per_view", "views", "actions", "layers"))
         prefix = np.stack([p for p in kept if p.shape[-2] == p.shape[-1]])
         later = [p for p in kept if p.shape[-2] != p.shape[-1]]
         cross = np.concatenate([prefix[None, :, :, -actions:], np.stack(later).reshape(-1, layers, *later[0].shape)] if later else [prefix[None, :, :, -actions:]])
