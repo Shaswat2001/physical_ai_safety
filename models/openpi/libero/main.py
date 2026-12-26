@@ -33,14 +33,14 @@ class OpenPI(VLA):
 
     @contextmanager
     def attending(self):
-        """Capture the PaliGemma attention probabilities by running the sampler un-jitted with the Euler loop unrolled and intercepting
-        the softmax in openpi's Gemma attention: the prefix pass (images, prompt) and, per Euler step, the suffix pass ([state ; actions]
+        """Capture the PaliGemma attention probabilities by re-jitting the sampler with the softmax in openpi's Gemma attention wrapped
+        in a host callback (baked into the trace): the prefix pass (images, prompt) and, per Euler step, the suffix pass ([state ; actions]
         over the cached prefix and itself). Prompt padding stays in place (its columns are masked to zero)."""
         import jax
         from openpi.models import gemma
+        from openpi.shared import nnx_utils
 
-        kept, policy, softmax, loop = [], self.policy, jax.nn.softmax, jax.lax.while_loop
-        steps = policy._sample_kwargs.get("num_steps", inspect.signature(policy._model.sample_actions).parameters["num_steps"].default)
+        kept, policy, softmax, state = [], self.policy, jax.nn.softmax, {}
 
         def keep(probs):
             kept.append(np.asarray(probs[0]).reshape(-1, *probs.shape[-2:]).astype(np.float16))
@@ -51,18 +51,14 @@ class OpenPI(VLA):
                 jax.debug.callback(keep, probs, ordered=True)
             return probs
 
-        def unrolled(cond, body, carry):
-            for _ in range(steps):
-                carry = body(carry)
-            return carry
-
-        def eager(rng, observation, **kwargs):
+        def sample(rng, observation, **kwargs):
             state["views"], state["prompt"] = len(observation.images), int(observation.tokenized_prompt.shape[1])
-            with patched((gemma.jax.nn, "softmax", recorded), (jax.lax, "while_loop", unrolled)):
-                return policy._model.sample_actions(rng, observation, **kwargs)
+            with patched((gemma.jax.nn, "softmax", recorded)):
+                if "jit" not in state:
+                    state["jit"] = nnx_utils.module_jit(policy._model.sample_actions)  # traced once with the callbacks in place
+                return state["jit"](rng, observation, **kwargs)
 
-        state = {}
-        with patched((policy, "_sample_actions", eager)):
+        with patched((policy, "_sample_actions", sample)):
             yield kept
         self._layout = (state["views"], state["prompt"])
 
