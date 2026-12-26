@@ -29,11 +29,11 @@ def execution_horizon(run):
     return gaps.most_common(1)[0][0] if gaps else 1
 
 def mass(parquet):
-    """Attention mass of the action token per predict, [step, cam0, cam1, lang, state], one row per predict."""
-    columns = [c for c in ("step", "cam0", "cam1", "lang", "state") if c in pq.read_schema(parquet).names]
+    """Attention mass of the action token per predict, [step, cam0, cam1, lang, state, act], one row per predict."""
+    columns = [c for c in ("step", "cam0", "cam1", "lang", "state", "act") if c in pq.read_schema(parquet).names]
     seen = {}
     for row in pq.read_table(parquet, columns=columns).to_pylist():
-        seen.setdefault(row["step"], [row["step"], *(round(row.get(k, 0.0), 4) for k in ("cam0", "cam1", "lang", "state"))])
+        seen.setdefault(row["step"], [row["step"], *(round(row.get(k, 0.0), 4) for k in ("cam0", "cam1", "lang", "state", "act"))])
     return list(seen.values())
 
 def export(run, model, suite, repo, stage, method="raw"):

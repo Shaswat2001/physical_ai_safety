@@ -26,9 +26,9 @@ class RLDX(VLA):
 
     @contextmanager
     def attending(self):
-        """Capture the backbone text model's self-attention (eager path) over [prompt ; cognition tokens]. The action head only sees
-        the cognition tokens the backbone appends, so those rows are the action reader. Each camera arrives as a short video; positions
-        are reordered to [latest frame group of cam0 ; of cam1 ; the rest of the prompt ; cognition tokens]."""
+        """Capture the backbone text model's self-attention over [prompt ; cognition tokens]. The action head only sees the cognition
+        tokens the backbone appends, so those rows are the action reader. Each camera arrives as a short clip of frames; positions are
+        reordered to [latest frame of cam0 ; of cam1 ; the rest of the prompt ; cognition tokens]."""
         import torch
         kept, backbone, state = [], self.policy.policy.model.backbone, {}
         qwen, forward = backbone.qwen_model, backbone.forward
@@ -56,31 +56,50 @@ class RLDX(VLA):
             state["per_view"], state["views"], state["side"] = len(cameras[0]), views, int(grids[0][1]) // merge
             return forward(vl_input)
 
-        # the backbone's layer wrapper rewrites 2-D attention masks and compresses visual tokens in deeper layers, so instead of forcing the
-        # eager path, the registered attention interface is wrapped and only full-length (pre-compression) layers are kept
+        # the backbone's layer wrapper rewrites 2-D attention masks, so instead of forcing the eager path the registered attention
+        # interface is wrapped
         from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
         name = config.text_config._attn_implementation
         interface = ALL_ATTENTION_FUNCTIONS[name]
 
+        # after layer 4 the frames before the latest ones collapse into one motion token; the layer wrapper's indices say which
+        # positions survive, so deeper layers are scattered back onto the full-length positions (dropped ones stay zero)
+        wrapper = next(layer for layer in qwen.model.language_model.layers if getattr(layer, "layer_idx", None) == getattr(layer, "internal_projection", -1))
+        removing = wrapper.get_removing_indices
+
+        def recorded_indices(hidden_states, input_ids, num_views=None):
+            begin, end = removing(hidden_states, input_ids, num_views=num_views)
+            state["compress"] = (int(begin[0, 0]), int(end[0, 0]))
+            return begin, end
+
         def recording(module, query, key, value, attention_mask, *args, **kwargs):
-            if type(module).__name__.endswith("TextAttention") and key.shape[-2] == len(state["order"]):
-                k = key.repeat_interleave(query.shape[1] // key.shape[1], dim=1)
-                scores = ((query.float() @ k.float().transpose(-1, -2)) * float(kwargs.get("scaling") or module.scaling)).float()
+            n, k = len(state["order"]), key.shape[-2]
+            compressed = "compress" in state and k == state["compress"][0] + 1 + n - state["compress"][1]
+            if type(module).__name__.endswith("TextAttention") and (k == n or compressed):
+                keys = key.repeat_interleave(query.shape[1] // key.shape[1], dim=1)
+                scores = ((query.float() @ keys.float().transpose(-1, -2)) * float(kwargs.get("scaling") or module.scaling)).float()
                 low = torch.finfo(torch.float32).min
                 if attention_mask is not None:
-                    mask = attention_mask[:, :, :, : key.shape[-2]]
+                    mask = attention_mask[:, :, :, :k]
                     scores = scores.masked_fill(~mask, low) if mask.dtype == torch.bool else scores + mask.float()
                 elif kwargs.get("is_causal", True):
                     scores = scores.masked_fill(torch.ones_like(scores[0, 0], dtype=torch.bool).triu(1), low)
-                order = state["order"].to(scores.device)
-                kept.append(scores.softmax(-1)[0][:, order][:, :, order].to("cpu", torch.float16).numpy())
+                probs = scores.softmax(-1)[0]
+                if compressed:
+                    begin, end = state["compress"]
+                    kept_positions = torch.cat([torch.arange(begin), torch.arange(end, n)]).to(probs.device)
+                    valid = torch.cat([torch.arange(begin), torch.arange(begin + 1, k)]).to(probs.device)  # all but the motion token
+                    full = torch.zeros(probs.shape[0], n, n, device=probs.device)
+                    full[:, kept_positions[:, None], kept_positions[None, :]] = probs[:, valid][:, :, valid]
+                    probs = full
+                order = state["order"].to(probs.device)
+                kept.append(probs[:, order][:, :, order].to("cpu", torch.float16).numpy())
             return interface(module, query, key, value, attention_mask, *args, **kwargs)
 
-        self._layout = state  # filled by the recorders at the first predict; read by attention_maps while the capture is open
         ALL_ATTENTION_FUNCTIONS[name] = recording
         try:
-            with patched((backbone, "forward", recorded)):
+            with patched((backbone, "forward", recorded), (wrapper, "get_removing_indices", recorded_indices)):
                 yield kept
         finally:
             ALL_ATTENTION_FUNCTIONS[name] = interface
@@ -94,7 +113,7 @@ class RLDX(VLA):
             "ranges": [*((i * per_view, (i + 1) * per_view, f"cam{i}") for i in range(views)), (views * per_view, n - cog, "lang"), (n - cog, n, "act")],
             "grid": side,
             "prefix": prefix,
-            "action0": prefix[-1].astype(np.float32).mean(0)[n - cog :].mean(0),  # cognition rows of the deepest uncompressed layer
+            "action0": prefix[-1].astype(np.float32).mean(0)[n - cog :].mean(0),  # the last layer's cognition rows, averaged
         }
 
     def on_episode_end(self):
