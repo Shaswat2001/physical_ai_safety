@@ -52,8 +52,9 @@ class StarVLA(VLA):
 
         def forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
             out, weights = original(module, query, key, value, attention_mask, scaling, dropout, **kwargs)
-            order = state["order"].to(weights.device)
-            kept.append(weights[0, :, order][:, :, order].to("cpu", torch.float16).numpy())
+            if weights.shape[-2] == weights.shape[-1] == len(state["order"]):  # the vision tower shares this function; skip it
+                order = state["order"].to(weights.device)
+                kept.append(weights[0, :, order][:, :, order].to("cpu", torch.float16).numpy())
             return out, weights
 
         original = modeling.eager_attention_forward

@@ -65,19 +65,19 @@ class OpenVLAOFT(VLA):
 
     @contextmanager
     def attending(self):
-        """Capture the LLaMA self-attention over [BOS ; patches of both cameras ; proprio ; text ; action placeholders]
-        (output_attentions makes the sdpa layers fall back to eager), reordered to [cam0 ; cam1 ; text ; proprio ; placeholders]."""
+        """Capture the LLaMA self-attention over [BOS ; patches of both cameras ; proprio ; text ; action placeholders ; STOP]
+        (output_attentions makes the sdpa layers fall back to eager), reordered to [cam0 ; cam1 ; BOS+text ; proprio ; STOP ; placeholders]."""
         import torch
         from prismatic.vla.constants import ACTION_DIM, NUM_ACTIONS_CHUNK
 
         kept, language = [], self.model.language_model
-        forward, patches, actions = language.forward, self.model.vision_backbone.get_num_patches(), ACTION_DIM * NUM_ACTIONS_CHUNK
+        forward, patches, actions = language.forward, 2 * self.model.vision_backbone.get_num_patches(), ACTION_DIM * NUM_ACTIONS_CHUNK  # get_num_patches is per image
 
         def recorded(*args, **kwargs):
             kwargs["output_attentions"] = True
             out = forward(*args, **kwargs)
             n = out.attentions[0].shape[-1]
-            order = torch.cat([torch.arange(1, 1 + patches), torch.tensor([0]), torch.arange(2 + patches, n - actions), torch.tensor([1 + patches]), torch.arange(n - actions, n)]).to(out.attentions[0].device)
+            order = torch.cat([torch.arange(1, 1 + patches), torch.tensor([0]), torch.arange(2 + patches, n - actions - 1), torch.tensor([1 + patches, n - 1]), torch.arange(n - actions - 1, n - 1)]).to(out.attentions[0].device)
             kept.extend(w[0, :, order][:, :, order].to("cpu", torch.float16).numpy() for w in out.attentions)
             return out
 
@@ -87,11 +87,11 @@ class OpenVLAOFT(VLA):
     def attention_maps(self, kept):
         from prismatic.vla.constants import ACTION_DIM, NUM_ACTIONS_CHUNK
 
-        patches, actions = self.model.vision_backbone.get_num_patches() // 2, ACTION_DIM * NUM_ACTIONS_CHUNK
+        patches, actions = self.model.vision_backbone.get_num_patches(), ACTION_DIM * NUM_ACTIONS_CHUNK
         prefix = np.stack(kept)
         n = prefix.shape[-1]
-        return {
-            "ranges": [(0, patches, "cam0"), (patches, 2 * patches, "cam1"), (2 * patches, n - actions - 1, "lang"), (n - actions - 1, n - actions, "state"), (n - actions, n, "act")],
+        return {  # the STOP token sits at n - actions - 1, outside every range
+            "ranges": [(0, patches, "cam0"), (patches, 2 * patches, "cam1"), (2 * patches, n - actions - 2, "lang"), (n - actions - 2, n - actions - 1, "state"), (n - actions, n, "act")],
             "grid": int(np.sqrt(patches)),
             "prefix": prefix,
             "action0": prefix[-1].astype(np.float32).mean(0)[n - actions],  # the first action placeholder's row
