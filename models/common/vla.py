@@ -180,27 +180,25 @@ class VLA(Model):
 
     @contextmanager
     def steering(self, part="backbone"):
-        """Arm the neuron steering of Häon et al. 2025 for a run: yields a knob {"alpha": float | None, "neurons": {layer: [i, ...]}}.
-        While alpha is set, those FFN activations (the down_proj inputs, every token) of `part` are overwritten with alpha; alpha may
-        also be {layer: [value per listed neuron]}. With knob["add"] the values are added to the activations instead."""
+        """Arm neuron steering for a run: yields a dict {layer: ([neuron, ...], [value, ...])}, empty until filled. While it has
+        entries, the values are added to those FFN activations (the down_proj inputs, every token) of `part`."""
         import torch
 
-        knob, handles = {"alpha": None, "neurons": {}, "add": False}, []
+        push, handles = {}, []
 
         def hook(layer):
             def pre(module, inputs):
-                if knob["alpha"] is None or layer not in knob["neurons"]:
+                if layer not in push:
                     return None
-                x, alpha = inputs[0].clone(), knob["alpha"]
-                idx, value = knob["neurons"][layer], torch.as_tensor(alpha[layer] if isinstance(alpha, dict) else alpha, dtype=x.dtype, device=x.device)
-                x[..., idx] = x[..., idx] + value if knob["add"] else value
+                x, (neurons, values) = inputs[0].clone(), push[layer]
+                x[..., neurons] += torch.as_tensor(values, dtype=x.dtype, device=x.device)
                 return (x,) + tuple(inputs[1:])
             return pre
 
         try:
             for layer, module in enumerate(self.ffn_library(part)[0]):
                 handles.append(module.register_forward_pre_hook(hook(layer)))
-            yield knob
+            yield push
         finally:
             for handle in handles:
                 handle.remove()

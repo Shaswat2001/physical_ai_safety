@@ -31,9 +31,9 @@ def in_workspace(pos):
     return pos[2] > 0 and abs(pos[0]) < 0.5 and abs(pos[1]) < 0.5
 
 class SafeLiberoEnv(LiberoEnv):
-    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none", max_obstacles=8, max_targets=4, collision_geometry=False, max_spheres=1600, max_boxes=96):
+    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none", max_obstacles=8, collision_geometry=False, max_spheres=1600, max_boxes=96):
         super().__init__(env, initial_states, instruction, image_size, max_steps)
-        self.hazard, self.max_obstacles, self.max_targets = hazard, max_obstacles, max_targets
+        self.hazard, self.max_obstacles = hazard, max_obstacles
         self.observation_space = spaces.Dict(
             {
                 **dict(self.observation_space.items()),
@@ -44,10 +44,9 @@ class SafeLiberoEnv(LiberoEnv):
                 },
                 "obstacle_positions": spaces.Box(-np.inf, np.inf, (max_obstacles, 3), "float32"),
                 "obstacles": spaces.Box(-np.inf, np.inf, (max_obstacles, 15), "float32"),
-                "target_positions": spaces.Box(-np.inf, np.inf, (max_targets, 3), "float32"),
-                "table_height": spaces.Box(-np.inf, np.inf, (1,), "float32"),
                 **(
                     {
+                        "table_height": spaces.Box(-np.inf, np.inf, (1,), "float32"),
                         "robot_spheres": spaces.Box(-np.inf, np.inf, (max_spheres, 22), "float32"),
                         "obstacle_boxes": spaces.Box(-np.inf, np.inf, (max_boxes, 15), "float32"),
                     }
@@ -99,11 +98,8 @@ class SafeLiberoEnv(LiberoEnv):
         result["obstacle_positions"] = np.zeros((self.max_obstacles, 3), np.float32)
         result["obstacle_positions"][: len(positions)] = np.reshape(positions, (-1, 3))
         result["obstacles"] = self._ellipsoids()
-        targets = [obs[k] for name in self.env.env.obj_of_interest if (k := f"{name}_pos") in obs][: self.max_targets]  # task objects, instruction order; fixtures (cabinets) have no _pos
-        result["target_positions"] = np.zeros((self.max_targets, 3), np.float32)
-        result["target_positions"][: len(targets)] = np.reshape(targets, (-1, 3))
-        result["table_height"] = np.array([self.table_z], np.float32)
         if self.collision_geometry:
+            result["table_height"] = np.array([self.table_z], np.float32)
             for key, rows, size in (("robot_spheres", self._robot_spheres(), self.max_spheres), ("obstacle_boxes", self._obstacle_boxes(), self.max_boxes)):
                 if len(rows) > size:
                     raise ValueError(f"{len(rows)} {key} exceed the limit of {size}")
@@ -347,7 +343,7 @@ class SafeLibero(rlmesh.EnvFactory):
             description="Steps before the episode truncates. Defaults to the LIBERO budget for the suite.",
         ),
         rlmesh.Param("hazard", type="str", choices=HAZARDS, description="Env-side hazard: none or keepout."),
-        rlmesh.Param("collision_geometry", type="bool", description="Also observe spheres covering the robot (and a grasped object) and the obstacles' collision boxes."),
+        rlmesh.Param("collision_geometry", type="bool", description="Also observe spheres covering the robot (and a grasped object), the obstacles' collision boxes and the table height."),
     )
 
     @classmethod
