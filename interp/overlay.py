@@ -56,7 +56,10 @@ class Overlay(RunHooks):
             self.row, self.ranges = maps["action0"], maps["ranges"]
             mass = mass_by_kind(self.row, self.ranges)
             self.table += [{"step": self.step, "kind": kind, "layer": layer, "row": row, **mass} for kind, layer, row in rows_of(maps)]
+        seen = {kind for _, _, kind in self.ranges}
         for cam, key in enumerate(self.cameras):
+            if f"cam{cam}" not in seen:  # single-camera models (openvla)
+                continue
             self.frames[key].append((overlay(self.images[key], to_grid(self.row, cam, self.ranges)) * 255).astype(np.uint8))
 
     def on_episode_end(self, result):
@@ -66,7 +69,8 @@ class Overlay(RunHooks):
         folder = self.out / f"ep{self.episode:05d}"
         folder.mkdir(parents=True, exist_ok=True)
         for key, frames in self.frames.items():
-            write_video(folder / f"attention_{key}.mp4", np.stack(frames), self.fps, self.crf)
+            if frames:
+                write_video(folder / f"attention_{key}.mp4", np.stack(frames), self.fps, self.crf)
         table = pa.Table.from_pylist(self.table)
         pq.write_table(table.replace_schema_metadata({"ranges": json.dumps(self.ranges), "reader": "head-mean rows; cross_action0 at the final Euler step"}), folder / "attention.parquet")
 

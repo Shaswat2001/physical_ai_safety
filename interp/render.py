@@ -38,7 +38,7 @@ def render(episode, kinds=("prefix_state", "prefix_lang"), names={"prefix_state"
         picked = {r["step"]: np.asarray(r["row"], np.float32) for r in rows if r["kind"] == kind and r["layer"] == chosen}
         steps = sorted(picked)
         for cam, camera in enumerate(cameras):
-            if not (episode / f"{camera}.mp4").exists():
+            if not (episode / f"{camera}.mp4").exists() or f"cam{cam}" not in {kind for _, _, kind in ranges}:
                 continue
             video = frames(episode / f"{camera}.mp4")
             out, current = [], None

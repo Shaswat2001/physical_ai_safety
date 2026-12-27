@@ -47,7 +47,7 @@ class OpenVLA(VLA):
         import torch
 
         kept, language = [], self.model.language_model
-        forward, patches = language.forward, self.model.vision_backbone.get_num_patches()
+        forward, patches = language.forward, self.model.vision_backbone.featurizer.patch_embed.num_patches
 
         def recorded(*args, **kwargs):
             kwargs["output_attentions"] = True
@@ -62,7 +62,7 @@ class OpenVLA(VLA):
             yield kept
 
     def attention_maps(self, kept):
-        patches = self.model.vision_backbone.get_num_patches()
+        patches = self.model.vision_backbone.featurizer.patch_embed.num_patches
         prefix = np.stack(kept)
         n = prefix.shape[-1]
         return {
