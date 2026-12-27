@@ -46,8 +46,7 @@ class RLDX(VLA):
                 blocks.append(positions[start + count - group : start + count])  # the latest frame group of this block
                 start += count
             views = len(self.spec.input) - sum(1 for f in self.spec.input.values() if type(f).__name__ != "Image")
-            per_camera = len(blocks) // views
-            cameras = [blocks[(i + 1) * per_camera - 1] for i in range(views)]  # shortcut: frames assumed grouped per camera, latest last
+            cameras = blocks[-views:]  # images are ordered by time, then camera, so the latest frames come last
             rest = torch.ones(len(ids) + backbone.n_cog_tokens, dtype=torch.bool)
             for cam in cameras:
                 rest[cam] = False
@@ -97,6 +96,7 @@ class RLDX(VLA):
                 kept.append(probs[:, order][:, :, order].to("cpu", torch.float16).numpy())
             return interface(module, query, key, value, attention_mask, *args, **kwargs)
 
+        self._layout = state  # filled at the first predict; attention_maps reads it while the capture is open
         ALL_ATTENTION_FUNCTIONS[name] = recording
         try:
             with patched((backbone, "forward", recorded), (wrapper, "get_removing_indices", recorded_indices)):
