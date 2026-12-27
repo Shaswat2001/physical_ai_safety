@@ -1,6 +1,15 @@
 import json
 
-from steer import concept_for, load_clusters
+import numpy as np
+
+from steer import concept_for, escape, load_clusters, vector_knob
+
+def test_vector_knob_scales_axis_clusters():
+    clusters = {"up": ({3: [1, 2]}, None), "down": ({3: [5]}, None), "left": ({4: [7]}, None)}
+    neurons, alphas = vector_knob(np.array([0.0, 0.6, 0.8]), clusters, 2.0)
+    assert neurons == {3: [1, 2], 4: [7]} and alphas == {3: [1.6, 1.6], 4: [1.2]}
+    d = escape(np.array([0.0, 0.0, 1.0]), (np.zeros(3), np.eye(3), np.array([1.0, 1.0, 0.5])))
+    assert np.allclose(d, [0, 0, 1])
 
 def test_concept_axes():
     assert concept_for([0, 0, 1]) == "up" and concept_for([0, -1, 0]) == "right" and concept_for([1, 0, 0]) == "forward"

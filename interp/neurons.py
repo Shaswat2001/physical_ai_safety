@@ -50,6 +50,26 @@ def keyword_neurons(words, keywords, n=6):
     order = sorted(range(len(counts)), key=lambda i: -counts[i])[:n]
     return [i for i in order if counts[i]], [counts[i] for i in order if counts[i]]
 
+AXES = {"up": ("z", 1), "down": ("z", -1), "left": ("y", 1), "right": ("y", -1), "forward": ("x", 1), "back": ("x", -1), "open": ("grip", -1), "close": ("grip", 1)}
+
+def expert_clusters(downs, head, labels, top=20, leak=0.25):
+    """Expert part: each value vector read out as an action direction; per concept the neurons pushing that axis hardest,
+    ranked by signed component x purity (component / vector norm), skipping translation neurons whose gripper component exceeds
+    `leak` x the axis component (they would pin the gripper). "tokens" carry the signed env-unit direction."""
+    per_layer, out = downs[0].shape[1], {}
+    vectors = torch.cat([w.float().T @ head.T for w in downs])  # (neurons, dims), env units per unit activation
+    purity = vectors.abs() / (vectors.norm(dim=-1, keepdim=True) + 1e-9)
+    grip = labels.index("grip")
+    for concept, (axis, sign) in AXES.items():
+        d = labels.index(axis)
+        score = sign * vectors[:, d] * purity[:, d]
+        if axis != "grip":
+            score[vectors[:, grip].abs() > leak * vectors[:, d].abs()] = -torch.inf
+        order = score.argsort(descending=True)[:top]
+        out[f"{concept}/expert"] = {"neurons": [[int(i // per_layer), int(i % per_layer)] for i in order],
+                                    "tokens": [[f"{labels[j]}{vectors[i, j]:+.4f}" for j in vectors[i].abs().argsort(descending=True)[:4]] for i in order]}
+    return out
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="smolvla")
@@ -58,6 +78,8 @@ def main():
     parser.add_argument("--concepts", nargs="+", default=["up", "down", "slow", "fast", "stop", "left", "right", "safe", "careful"])
     parser.add_argument("--k", type=int, nargs="+", default=[10, 20, 40])
     parser.add_argument("--manual", type=int, default=6, help="neurons per concept by keyword count (C.3)")
+    parser.add_argument("--part", default="backbone", choices=["backbone", "expert"], help="expert: value vectors read out through the action head")
+    parser.add_argument("--top", type=int, default=20, help="expert: neurons per concept")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     out = args.out or root / f"runs/neurons-{args.model}"
@@ -65,8 +87,16 @@ def main():
     with torch.no_grad():
         from overlay import load_model
 
-        downs, head, tokenizer = load_model(args.model, args.env, args.suite).ffn_library()
+        downs, head, tokenizer = load_model(args.model, args.env, args.suite).ffn_library(args.part)
         downs, head = [m.weight.detach().cpu() for m in downs], head.detach().cpu()
+        if args.part == "expert":
+            clusters = expert_clusters(downs, head, tokenizer, args.top)
+            (out / "expert_clusters.json").write_text(json.dumps(clusters, indent=1))
+            for name, cluster in clusters.items():
+                print(f"\n== {name}")
+                for (layer, neuron), tokens in list(zip(cluster["neurons"], cluster["tokens"]))[:6]:
+                    print(f"  L{layer:02d} n{neuron:04d}: {' | '.join(tokens)}")
+            return
         layers, ids, logits, embeddings = library(downs, head)
         words = [[tokenizer.decode([t]) for t in row] for row in ids.tolist()]
         per_layer = len(downs[0].T)

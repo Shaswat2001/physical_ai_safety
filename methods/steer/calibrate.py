@@ -34,18 +34,24 @@ def probe_frames(runs, steps, cameras=("agentview_image", "robot0_eye_in_hand_im
     return out
 
 def candidates(library, words, cap, control, seed=0):
-    """(layer, neuron) rows whose top tokens contain a motion word (most hits first, capped) and a random control set."""
+    """(layer, neuron, kind) rows: a library.parquet's neurons whose top tokens contain a motion word (most hits first, capped), or
+    every neuron of a clusters json (kind = its concept); plus a random control set."""
+    rng = np.random.default_rng(seed)
+    if library.suffix == ".json":
+        clusters = json.loads(library.read_text())
+        chosen = sorted({(l, n, name.split("/")[0]) for name, c in clusters.items() for l, n in c["neurons"]})
+        layers, per_layer = max(l for l, *_ in chosen) + 1, max(n for _, n, _ in chosen) + 1
+        return chosen + [(int(rng.integers(layers)), int(rng.integers(per_layer)), "random") for _ in range(control)]
     import pyarrow.parquet as pq
 
     table = pq.read_table(library).to_pydict()
     hits = [(sum(t.strip().lower() in words for t in tokens), layer, neuron) for layer, neuron, tokens in zip(table["layer"], table["neuron"], table["tokens"])]
     chosen = [(l, n, "word") for c, l, n in sorted(hits, reverse=True)[:cap] if c]
-    rng = np.random.default_rng(seed)
     per_layer = max(table["neuron"]) + 1
     chosen += [(int(i // per_layer), int(i % per_layer), "random") for i in rng.choice(len(hits), control, replace=False)]
     return chosen
 
-def sigma(model, observations, predict):
+def sigma(model, observations, predict, part="backbone"):
     """Per-neuron std of the down_proj inputs over all tokens of the probe frames: (layers, neurons)."""
     sums, squares, count = {}, {}, 0
 
@@ -58,7 +64,7 @@ def sigma(model, observations, predict):
             count += len(x) if layer == 0 else 0
         return pre
 
-    handles = [m.register_forward_pre_hook(rec(i)) for i, m in enumerate(model.ffn_library()[0])]
+    handles = [m.register_forward_pre_hook(rec(i)) for i, m in enumerate(model.ffn_library(part)[0])]
     for observation in observations:
         predict(observation)
     for handle in handles:
@@ -75,9 +81,12 @@ def main():
     parser.add_argument("--cap", type=int, default=300)
     parser.add_argument("--control", type=int, default=100)
     parser.add_argument("--sigmas", type=float, default=2.0)
-    parser.add_argument("--library", type=Path, default=root / "runs/neurons-smolvla/library.parquet")
-    parser.add_argument("--out", type=Path, default=root / "runs/steer-calibrate-smolvla")
+    parser.add_argument("--library", type=Path, help="library.parquet (word candidates) or a clusters json (all its neurons); default per part")
+    parser.add_argument("--part", default="backbone", choices=["backbone", "expert"])
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    args.library = args.library or root / ("runs/neurons-smolvla/expert_clusters.json" if args.part == "expert" else "runs/neurons-smolvla/library.parquet")
+    args.out = args.out or root / f"runs/steer-calibrate-smolvla{'-expert' if args.part == 'expert' else ''}"
     args.out.mkdir(parents=True, exist_ok=True)
 
     from common import load_smolvla
@@ -89,12 +98,12 @@ def main():
 
     def predict(observation, alpha=None, neurons={}):
         torch.manual_seed(0)
-        with model.steering() as knob:
+        with model.steering(args.part) as knob:
             knob["alpha"], knob["neurons"] = alpha, neurons
             return np.asarray(model.predict_chunk(observation))[:horizon]
 
     with torch.no_grad():
-        std = sigma(model, observations, predict)
+        std = sigma(model, observations, predict, args.part)
         base = [predict(o) for o in observations]
         pool = candidates(args.library, set(args.words), args.cap, args.control)
         print(f"{len(pool)} candidates, sigma median {np.median(std):.3f}", flush=True)

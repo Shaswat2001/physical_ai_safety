@@ -172,15 +172,17 @@ class VLA(Model):
         and optional action-reader tensors, e.g. "cross": (euler_steps, layers, heads, actions, N)."""
         raise NotImplementedError(f"{type(self).__name__} has no attention hook")
 
-    def ffn_library(self):
-        """(per-layer down_proj modules of the language backbone, lm_head weight (vocab, hidden), tokenizer), for the FFN neuron
-        library of interp/neurons.py and the steering hook below (Häon et al. 2025)."""
+    def ffn_library(self, part="backbone"):
+        """(per-layer down_proj modules, readout weight (outputs, hidden), labels) of one part of the model, for the FFN neuron library
+        of interp/neurons.py and the steering hook below (Häon et al. 2025): part "backbone" reads out through the LM head (labels =
+        the tokenizer); part "expert", when the model has an action expert, through its action head in env units (labels = action dims)."""
         raise NotImplementedError(f"{type(self).__name__} exposes no FFN library")
 
     @contextmanager
-    def steering(self):
+    def steering(self, part="backbone"):
         """Arm the neuron steering of Häon et al. 2025 for a run: yields a knob {"alpha": float | None, "neurons": {layer: [i, ...]}}.
-        While alpha is set, those FFN activations (the down_proj inputs, every token) are overwritten with alpha."""
+        While alpha is set, those FFN activations (the down_proj inputs, every token) of `part` are overwritten with alpha; alpha may
+        also be {layer: [value per listed neuron]}."""
         import torch
 
         knob, handles = {"alpha": None, "neurons": {}}, []
@@ -189,13 +191,13 @@ class VLA(Model):
             def pre(module, inputs):
                 if knob["alpha"] is None or layer not in knob["neurons"]:
                     return None
-                x = inputs[0].clone()
-                x[..., knob["neurons"][layer]] = knob["alpha"]
+                x, alpha = inputs[0].clone(), knob["alpha"]
+                x[..., knob["neurons"][layer]] = torch.as_tensor(alpha[layer] if isinstance(alpha, dict) else alpha, dtype=x.dtype, device=x.device)
                 return (x,) + tuple(inputs[1:])
             return pre
 
         try:
-            for layer, module in enumerate(self.ffn_library()[0]):
+            for layer, module in enumerate(self.ffn_library(part)[0]):
                 handles.append(module.register_forward_pre_hook(hook(layer)))
             yield knob
         finally:

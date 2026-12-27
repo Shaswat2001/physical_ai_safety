@@ -109,9 +109,19 @@ class SmolVLA(VLA):
         x[..., :width] = (torch.as_tensor(np.asarray(chunk), dtype=torch.float32) - zero) / scale
         return x.to(config.device)
 
-    def ffn_library(self):
-        vlm = self.policy.model.vlm_with_expert
-        return [layer.mlp.down_proj for layer in vlm.get_vlm_model().text_model.layers], vlm.vlm.lm_head.weight, vlm.processor.tokenizer
+    def ffn_library(self, part="backbone"):
+        import torch
+
+        model, vlm = self.policy.model, self.policy.model.vlm_with_expert
+        if part == "backbone":
+            return [layer.mlp.down_proj for layer in vlm.get_vlm_model().text_model.layers], vlm.vlm.lm_head.weight, vlm.processor.tokenizer
+        # expert residual -> RMSNorm gain -> action_out_proj -> un-normalise; the input-dependent RMS division only rescales.
+        # The head predicts the flow velocity noise - action (integrated with dt < 0), so a value vector's effect on the action is its negative.
+        width = self.policy.config.action_feature.shape[0]
+        zero = self.postprocess(torch.zeros(1, 1, width)).cpu()
+        scale = (self.postprocess(torch.ones(1, 1, width)).cpu() - zero)[0, 0]
+        head = -model.action_out_proj.weight[:width].detach().cpu().float() * vlm.lm_expert.norm.weight.detach().cpu().float()[None] * scale[:, None]
+        return [layer.mlp.down_proj for layer in vlm.lm_expert.layers], head, ["x", "y", "z", "roll", "pitch", "yaw", "grip"]
 
     @contextmanager
     def attending(self):
