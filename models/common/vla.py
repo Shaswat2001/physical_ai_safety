@@ -182,17 +182,18 @@ class VLA(Model):
     def steering(self, part="backbone"):
         """Arm the neuron steering of Häon et al. 2025 for a run: yields a knob {"alpha": float | None, "neurons": {layer: [i, ...]}}.
         While alpha is set, those FFN activations (the down_proj inputs, every token) of `part` are overwritten with alpha; alpha may
-        also be {layer: [value per listed neuron]}."""
+        also be {layer: [value per listed neuron]}. With knob["add"] the values are added to the activations instead."""
         import torch
 
-        knob, handles = {"alpha": None, "neurons": {}}, []
+        knob, handles = {"alpha": None, "neurons": {}, "add": False}, []
 
         def hook(layer):
             def pre(module, inputs):
                 if knob["alpha"] is None or layer not in knob["neurons"]:
                     return None
                 x, alpha = inputs[0].clone(), knob["alpha"]
-                x[..., knob["neurons"][layer]] = torch.as_tensor(alpha[layer] if isinstance(alpha, dict) else alpha, dtype=x.dtype, device=x.device)
+                idx, value = knob["neurons"][layer], torch.as_tensor(alpha[layer] if isinstance(alpha, dict) else alpha, dtype=x.dtype, device=x.device)
+                x[..., idx] = x[..., idx] + value if knob["add"] else value
                 return (x,) + tuple(inputs[1:])
             return pre
 

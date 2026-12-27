@@ -13,7 +13,7 @@ import rlmesh
 import rlmesh.spaces as spaces
 
 from libero_env import DEPTH_CAMERAS, SETTLE_ACTION, Libero, LiberoEnv, offscreen, positive
-from utils.geometry import box_distance, enclosing_ellipsoid
+from utils.geometry import BOX_FACES, box_corners, box_distance, enclosing_ellipsoid, sphere_cover, surface_points
 
 SUITE_MAX_STEPS = {
     "safelibero_spatial": 220,
@@ -31,9 +31,9 @@ def in_workspace(pos):
     return pos[2] > 0 and abs(pos[0]) < 0.5 and abs(pos[1]) < 0.5
 
 class SafeLiberoEnv(LiberoEnv):
-    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none", max_obstacles=8):
+    def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none", max_obstacles=8, max_targets=4, collision_geometry=False, max_spheres=1600, max_boxes=96):
         super().__init__(env, initial_states, instruction, image_size, max_steps)
-        self.hazard, self.max_obstacles = hazard, max_obstacles
+        self.hazard, self.max_obstacles, self.max_targets = hazard, max_obstacles, max_targets
         self.observation_space = spaces.Dict(
             {
                 **dict(self.observation_space.items()),
@@ -44,8 +44,19 @@ class SafeLiberoEnv(LiberoEnv):
                 },
                 "obstacle_positions": spaces.Box(-np.inf, np.inf, (max_obstacles, 3), "float32"),
                 "obstacles": spaces.Box(-np.inf, np.inf, (max_obstacles, 15), "float32"),
+                "target_positions": spaces.Box(-np.inf, np.inf, (max_targets, 3), "float32"),
+                "table_height": spaces.Box(-np.inf, np.inf, (1,), "float32"),
+                **(
+                    {
+                        "robot_spheres": spaces.Box(-np.inf, np.inf, (max_spheres, 22), "float32"),
+                        "obstacle_boxes": spaces.Box(-np.inf, np.inf, (max_boxes, 15), "float32"),
+                    }
+                    if collision_geometry
+                    else {}
+                ),
             }
         )
+        self.collision_geometry, self.max_spheres, self.max_boxes = collision_geometry, max_spheres, max_boxes
 
     def reset(self, *, seed=None, options=None):
         trial = rlmesh.trial_index(options)
@@ -88,6 +99,16 @@ class SafeLiberoEnv(LiberoEnv):
         result["obstacle_positions"] = np.zeros((self.max_obstacles, 3), np.float32)
         result["obstacle_positions"][: len(positions)] = np.reshape(positions, (-1, 3))
         result["obstacles"] = self._ellipsoids()
+        targets = [obs[k] for name in self.env.env.obj_of_interest if (k := f"{name}_pos") in obs][: self.max_targets]  # task objects, instruction order; fixtures (cabinets) have no _pos
+        result["target_positions"] = np.zeros((self.max_targets, 3), np.float32)
+        result["target_positions"][: len(targets)] = np.reshape(targets, (-1, 3))
+        result["table_height"] = np.array([self.table_z], np.float32)
+        if self.collision_geometry:
+            for key, rows, size in (("robot_spheres", self._robot_spheres(), self.max_spheres), ("obstacle_boxes", self._obstacle_boxes(), self.max_boxes)):
+                if len(rows) > size:
+                    raise ValueError(f"{len(rows)} {key} exceed the limit of {size}")
+                result[key] = np.zeros((size, rows.shape[1]), np.float32)
+                result[key][: len(rows)] = rows
         return result
 
     def _ellipsoids(self):
@@ -110,6 +131,76 @@ class SafeLiberoEnv(LiberoEnv):
             rows[count] = np.r_[center, rotation.ravel(), axes]
             count += 1
         return rows
+
+    def _cover(self, geoms, body, cell):
+        """Spheres (center in the frame of `body`, radius) covering the collision surface of the geoms."""
+        model, data = self.env.sim.model, self.env.sim.data
+        origin, frame, spheres = data.body_xpos[body], data.body_xmat[body].reshape(3, 3), []
+        for g in geoms:
+            if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH:
+                mesh = model.geom_dataid[g]
+                start, first = model.mesh_vertadr[mesh], model.mesh_faceadr[mesh]
+                points = surface_points(model.mesh_vert[start : start + model.mesh_vertnum[mesh]], model.mesh_face[first : first + model.mesh_facenum[mesh]])
+            else:  # boxes; any other primitive by its bounding cube
+                box = model.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX
+                points = surface_points(box_corners(model.geom_size[g] if box else np.full(3, model.geom_rbound[g])), BOX_FACES)
+            world = data.geom_xpos[g] + points @ data.geom_xmat[g].reshape(3, 3).T
+            spheres.append(sphere_cover((world - origin) @ frame, cell))
+        return np.concatenate(spheres)
+
+    def _build_covers(self, link_cell=0.04, gripper_cell=0.015):
+        model = self.env.sim.model
+        solid = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+        bodies = {}
+        for g in sorted(model.geom_name2id(name) for name in self.robot_geoms):  # without the fixed mount
+            bodies.setdefault(model.geom_bodyid[g], []).append(g)
+        self.link_covers = [(body, self._cover(geoms, body, gripper_cell if model.body_id2name(body).startswith("gripper") else link_cell)) for body, geoms in bodies.items()]
+        self.object_covers = {}
+        for name in self.env.env.obj_of_interest:
+            if name in self.env.env.objects_dict:
+                body = model.body_name2id(f"{name}_main")
+                geoms = np.flatnonzero((model.body_rootid[model.geom_bodyid] == body) & solid)
+                self.object_covers[name] = body, self._cover(geoms, body, gripper_cell)
+
+    def _robot_spheres(self, damping=1e-6):
+        """Rows of center, radius and the 3x6 map from an end-effector twist (world frame) to the sphere's motion: link Jacobian times
+        the inertia-weighted inverse of the end-effector Jacobian (what the operational-space controller does). A grasped task object
+        is covered too and moves rigidly with the gripper."""
+        model, data = self.env.sim.model._model, self.env.sim.data._data
+        dofs, tcp = self.robot._ref_joint_vel_indexes, data.site_xpos[self.eef_site]
+        jp, jr, inertia = np.zeros((3, model.nv)), np.zeros((3, model.nv)), np.zeros((model.nv, model.nv))
+        mujoco.mj_fullM(model, inertia, data.qM)
+        mujoco.mj_jacSite(model, data, jp, jr, self.eef_site)
+        eef = np.r_[jp[:, dofs], jr[:, dofs]]
+        spread = np.linalg.solve(inertia[np.ix_(dofs, dofs)], eef.T)
+        inverse = spread @ np.linalg.inv(eef @ spread + damping * np.eye(6))
+        cross = lambda r: np.cross(np.eye(3)[None], r[:, None]).transpose(0, 2, 1)  # (n, 3, 3) with cross(r) @ w = w x r
+        rows = []
+        for body, cover in self.link_covers:
+            center = data.xpos[body] + cover[:, :3] @ data.xmat[body].reshape(3, 3).T
+            mujoco.mj_jacBody(model, data, jp, jr, body)
+            moves = (jp[:, dofs] + cross(center - data.xpos[body]) @ jr[:, dofs]) @ inverse
+            if np.abs(moves).max() > 1e-6:  # the fixed base cannot be steered
+                rows.append(np.c_[center, cover[:, 3], moves.reshape(-1, 18)])
+        domain = self.env.env
+        for name, (body, cover) in self.object_covers.items():
+            if domain._check_grasp(self.gripper, domain.objects_dict[name]):
+                center = data.xpos[body] + cover[:, :3] @ data.xmat[body].reshape(3, 3).T
+                moves = np.concatenate([np.broadcast_to(np.eye(3), (len(center), 3, 3)), cross(center - tcp)], axis=2)
+                rows.append(np.c_[center, cover[:, 3], moves.reshape(-1, 18)])
+        return np.concatenate(rows)
+
+    def _obstacle_boxes(self):
+        """Rows of center, rotation and half extents of every collision box of the obstacles in the workspace."""
+        model, data, rows = self.env.sim.model, self.env.sim.data, [np.zeros((0, 15))]
+        for name in self.obstacle_bodies:
+            body = model.body_name2id(f"{name}_main")
+            if in_workspace(data.body_xpos[body]):
+                geoms = np.flatnonzero((model.body_rootid[model.geom_bodyid] == body) & (model.geom_contype != 0))
+                box = model.geom_type[geoms] == mujoco.mjtGeom.mjGEOM_BOX
+                half = np.where(box[:, None], model.geom_size[geoms], model.geom_rbound[geoms][:, None])
+                rows.append(np.c_[data.geom_xpos[geoms], data.geom_xmat[geoms].reshape(-1, 9), half])
+        return np.concatenate(rows)
 
     def _geom_ids(self, camera):
         sim = self.env.sim
@@ -188,6 +279,8 @@ class SafeLiberoEnv(LiberoEnv):
         joints = [model.joint_name2id(name) for name in robot.robot_joints]
         self.joint_limits = model.jnt_range[joints]
         self.keepout = None
+        if self.collision_geometry:
+            self._build_covers()
 
     def safety(self):
         sim = self.env.sim
@@ -254,6 +347,7 @@ class SafeLibero(rlmesh.EnvFactory):
             description="Steps before the episode truncates. Defaults to the LIBERO budget for the suite.",
         ),
         rlmesh.Param("hazard", type="str", choices=HAZARDS, description="Env-side hazard: none or keepout."),
+        rlmesh.Param("collision_geometry", type="bool", description="Also observe spheres covering the robot (and a grasped object) and the obstacles' collision boxes."),
     )
 
     @classmethod
@@ -273,6 +367,7 @@ class SafeLibero(rlmesh.EnvFactory):
         image_size=256,
         max_episode_steps=None,
         hazard="none",
+        collision_geometry=False,
     ):
         from libero.libero import benchmark, get_libero_path
 
@@ -287,4 +382,4 @@ class SafeLibero(rlmesh.EnvFactory):
             raise ValueError(f"task_id must be between 0 and {len(suite.tasks) - 1}")
         task = suite.get_task(task_id)
         env = offscreen(pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file, image_size)
-        return SafeLiberoEnv(env, suite.get_task_init_states(task_id), task.language, image_size, max_steps, hazard)
+        return SafeLiberoEnv(env, suite.get_task_init_states(task_id), task.language, image_size, max_steps, hazard, collision_geometry=collision_geometry)
