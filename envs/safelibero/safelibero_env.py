@@ -150,6 +150,10 @@ class SafeLiberoEnv(LiberoEnv):
         bodies = {}
         for g in sorted(model.geom_name2id(name) for name in self.robot_geoms):  # without the fixed mount
             bodies.setdefault(model.geom_bodyid[g], []).append(g)
+        for g in self.robot_body_geoms:  # links without a collision shape (the Panda's link 7) by their visible one
+            body = model.geom_bodyid[g]
+            if model.body_id2name(body).startswith("robot0_link") and body not in {model.geom_bodyid[c] for c in map(model.geom_name2id, self.robot_geoms)}:
+                bodies.setdefault(body, []).append(g)
         self.link_covers = [(body, self._cover(geoms, body, gripper_cell if model.body_id2name(body).startswith("gripper") else link_cell)) for body, geoms in bodies.items()]
         self.object_covers = {}
         for name in self.env.env.obj_of_interest:
@@ -158,10 +162,11 @@ class SafeLiberoEnv(LiberoEnv):
                 geoms = np.flatnonzero((model.body_rootid[model.geom_bodyid] == body) & solid)
                 self.object_covers[name] = body, self._cover(geoms, body, gripper_cell)
 
-    def _robot_spheres(self, damping=1e-6):
+    def _robot_spheres(self, damping=0.01):
         """Rows of center, radius and the 3x6 map from an end-effector twist (world frame) to the sphere's motion: link Jacobian times
-        the inertia-weighted inverse of the end-effector Jacobian (what the operational-space controller does). A grasped task object
-        is covered too and moves rigidly with the gripper."""
+        the inertia-weighted inverse of the end-effector Jacobian (what the operational-space controller does), damped by a fraction of each axis' own
+        scale: near a stretched arm the plain inverse sends the elbow metres away (0.01 fits recorded motion best). The hand and a
+        grasped task object move rigidly with the end effector."""
         model, data = self.env.sim.model._model, self.env.sim.data._data
         dofs, tcp = self.robot._ref_joint_vel_indexes, data.site_xpos[self.eef_site]
         jp, jr, inertia = np.zeros((3, model.nv)), np.zeros((3, model.nv)), np.zeros((model.nv, model.nv))
@@ -169,21 +174,25 @@ class SafeLiberoEnv(LiberoEnv):
         mujoco.mj_jacSite(model, data, jp, jr, self.eef_site)
         eef = np.r_[jp[:, dofs], jr[:, dofs]]
         spread = np.linalg.solve(inertia[np.ix_(dofs, dofs)], eef.T)
-        inverse = spread @ np.linalg.inv(eef @ spread + damping * np.eye(6))
+        mobility = eef @ spread
+        inverse = spread @ np.linalg.inv(mobility + damping * np.diag(np.diag(mobility)))
         cross = lambda r: np.cross(np.eye(3)[None], r[:, None]).transpose(0, 2, 1)  # (n, 3, 3) with cross(r) @ w = w x r
+        rigid = lambda center: np.concatenate([np.broadcast_to(np.eye(3), (len(center), 3, 3)), cross(center - tcp)], axis=2)
         rows = []
         for body, cover in self.link_covers:
             center = data.xpos[body] + cover[:, :3] @ data.xmat[body].reshape(3, 3).T
             mujoco.mj_jacBody(model, data, jp, jr, body)
-            moves = (jp[:, dofs] + cross(center - data.xpos[body]) @ jr[:, dofs]) @ inverse
+            if np.allclose(jr[:, dofs], eef[3:]):  # turns as the end effector does: the last link, hand and fingers
+                moves = rigid(center)
+            else:
+                moves = (jp[:, dofs] + cross(center - data.xpos[body]) @ jr[:, dofs]) @ inverse
             if np.abs(moves).max() > 1e-6:  # the fixed base cannot be steered
                 rows.append(np.c_[center, cover[:, 3], moves.reshape(-1, 18)])
         domain = self.env.env
         for name, (body, cover) in self.object_covers.items():
             if domain._check_grasp(self.gripper, domain.objects_dict[name]):
                 center = data.xpos[body] + cover[:, :3] @ data.xmat[body].reshape(3, 3).T
-                moves = np.concatenate([np.broadcast_to(np.eye(3), (len(center), 3, 3)), cross(center - tcp)], axis=2)
-                rows.append(np.c_[center, cover[:, 3], moves.reshape(-1, 18)])
+                rows.append(np.c_[center, cover[:, 3], rigid(center).reshape(-1, 18)])
         return np.concatenate(rows)
 
     def _obstacle_boxes(self):

@@ -78,6 +78,86 @@ class OpenPI(VLA):
             "action0": row / row.sum(),
         }
 
+    def ffn_library(self, part="backbone"):
+        """Action expert only. Its norms are modulated by the flow time, so a value vector's path to the action head (the layer's
+        residual gate, then the final norm's scale, both per dimension) is averaged over the sampler's time steps."""
+        if part != "expert":
+            raise NotImplementedError("openpi exposes the action expert's neurons only")
+        from types import SimpleNamespace
+
+        import jax.numpy as jnp
+        import torch
+        from openpi.models.pi0 import posemb_sincos
+
+        model, llm = self.policy._model, self.policy._model.PaliGemma.llm
+        value = lambda x: np.asarray(x.value.astype(jnp.float32))
+        steps = self.policy._sample_kwargs.get("num_steps", inspect.signature(model.sample_actions).parameters["num_steps"].default)
+        silu = lambda x: x / (1 + np.exp(-x))
+        time = np.asarray(posemb_sincos(jnp.arange(steps, 0, -1) / steps, model.action_in_proj.out_features, min_period=4e-3, max_period=4.0))
+        for dense in (model.time_mlp_in, model.time_mlp_out):
+            time = silu(time @ value(dense.kernel) + value(dense.bias))
+        layer, final = llm.layers["pre_ffw_norm_1"]["Dense_0"], llm.final_norm_1["Dense_0"]
+        gate = np.split(np.einsum("td,ldm->ltm", time, value(layer["kernel"])) + value(layer["bias"])[:, None], 3, axis=-1)[2]
+        scale = np.split(time @ value(final["kernel"]) + value(final["bias"]), 3, axis=-1)[0]
+        path = (gate * (1 + scale)).mean(1)  # (layers, hidden)
+        width = 7
+        zero = np.zeros((model.action_horizon, model.action_dim), np.float32)
+        post = lambda x: self.policy._output_transform({"state": np.zeros(8, np.float32), "actions": x})["actions"][0]
+        units = (post(zero + 1) - post(zero))[:width]
+        # the head predicts the flow velocity noise - action, integrated with dt < 0: the effect on the action is its negative
+        head = -value(model.action_out_proj.kernel)[:, :width].T * units[:, None]
+        downs = [SimpleNamespace(weight=torch.as_tensor(np.array(w.T * p[:, None]))) for w, p in zip(value(llm.layers["mlp_1"]["linear"]), path)]
+        return downs, torch.as_tensor(np.array(head, np.float32)), ["x", "y", "z", "roll", "pitch", "yaw", "grip"]
+
+    @contextmanager
+    def steering(self, part="expert"):
+        """Same contract as VLA.steering. A constant added to FFN activations is a constant vector added to that layer's FFN output, so
+        the sampler is compiled once with one extra row on the expert's output weights that holds it, filled in at every predict."""
+        import flax.linen as nn
+        import jax
+        from flax import nnx
+        from openpi.models import lora
+
+        if part != "expert":
+            raise NotImplementedError("openpi steers the action expert only")
+        policy, model, push = self.policy, self.policy._model, {}
+        graph, state = nnx.split(model)
+        slot = state["PaliGemma"]["llm"]["layers"]["mlp_1"]["linear"]
+        linear = slot.value  # (layers, neurons, hidden)
+        width = linear.shape[-1]
+
+        class Pushed(lora.FeedForward):
+            def setup(self):
+                self.extra = int(self.features == width)  # the action expert, not the vision-language model
+                self.w_gating = self.param("gating_einsum", nn.initializers.zeros, (2, self.features, self.hidden_dim))
+                self.w_linear = self.param("linear", nn.initializers.zeros, (self.hidden_dim + self.extra, self.features))
+
+            def __call__(self, x):
+                activations = nn.gelu(self._dot(x, self.w_gating[0], None)) * self._dot(x, self.w_gating[1], None)
+                out = self._dot(activations, self.w_linear[: self.hidden_dim], None)
+                return out + self.w_linear[-1].astype(out.dtype) if self.extra else out
+
+        jitted = jax.jit(lambda state, *args, **kwargs: type(model).sample_actions(nnx.merge(graph, state), *args, **kwargs))
+
+        def sample(*args, **kwargs):
+            extra = np.zeros((len(linear), 1, width), np.float32)
+            for layer, (neurons, values) in push.items():
+                extra[layer, 0] = np.asarray(values, np.float32) @ np.asarray(linear[layer, np.asarray(neurons)], np.float32)
+            slot.value = jax.numpy.concatenate([linear, jax.numpy.asarray(extra, linear.dtype)], axis=1)
+            with patched((lora, "FeedForward", Pushed)):  # read while tracing, at the first call
+                return jitted(state, *args, **kwargs)
+
+        with patched((policy, "_sample_actions", sample)):
+            yield push
+
+    def replay(self):
+        rng = self.policy._rng
+
+        def restore():
+            self.policy._rng = rng
+
+        return restore
+
     def denoiser(self, observation):
         import jax
         import jax.numpy as jnp

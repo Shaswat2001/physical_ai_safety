@@ -14,7 +14,7 @@ def test_robot_spheres_follow_the_forecast_map():
     env = SafeLibero().make(task_suite="safelibero_spatial", task_id=0, collision_geometry=True)
     env.reset(seed=0, options={"trial_index": 0})
     model, data = env.env.sim.model._model, env.env.sim.data._data
-    before, dofs = env._robot_spheres(), env.robot._ref_joint_vel_indexes
+    before, dofs = env._robot_spheres(damping=1e-9), env.robot._ref_joint_vel_indexes
     jp, jr, inertia = np.zeros((3, model.nv)), np.zeros((3, model.nv)), np.zeros((model.nv, model.nv))
     mujoco.mj_fullM(model, inertia, data.qM)
     mujoco.mj_jacSite(model, data, jp, jr, env.eef_site)
@@ -24,4 +24,17 @@ def test_robot_spheres_follow_the_forecast_map():
     mujoco.mj_forward(model, data)
     moved = env._robot_spheres()[:, :3] - before[:, :3]
     assert np.allclose(moved, before[:, 4:].reshape(-1, 3, 6) @ twist, atol=1e-4) and np.abs(moved).max() > 1e-3
+    env.close()
+
+def test_stretched_arm_keeps_a_bounded_map():
+    """With the elbow almost straight no link may be forecast to move many times farther than the hand, and the hand itself moves exactly."""
+    env = SafeLibero().make(task_suite="safelibero_spatial", task_id=0, collision_geometry=True)
+    env.reset(seed=0, options={"trial_index": 0})
+    model, data = env.env.sim.model._model, env.env.sim.data._data
+    data.qpos[env.robot._ref_joint_pos_indexes] = [-0.7492, 1.409, 0.3276, -0.4476, -0.0465, 2.8421, -0.1543]  # recorded reaching over the cabinet
+    mujoco.mj_forward(model, data)
+    gain = lambda rows: np.linalg.norm(rows[:, 4:].reshape(-1, 3, 6)[:, :, :3], axis=(1, 2))
+    rows = env._robot_spheres()
+    assert gain(env._robot_spheres(damping=1e-6)).max() > 5 and gain(rows).max() < 4
+    assert (np.abs(rows[:, 4:].reshape(-1, 3, 6)[:, :, :3] - np.eye(3)).max((1, 2)) < 1e-9).sum() > 50
     env.close()

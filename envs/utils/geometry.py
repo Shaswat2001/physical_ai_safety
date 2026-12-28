@@ -13,7 +13,7 @@ def surface_points(vertices, faces, spacing=0.004):
     """Vertices plus points on every triangle, no two neighbours further apart than about `spacing`."""
     points = [vertices]
     for a, b, c in vertices[faces]:
-        n = int(np.ceil(max(np.linalg.norm(b - a), np.linalg.norm(c - a), np.linalg.norm(c - b)) / spacing))
+        n = max(int(np.ceil(max(np.linalg.norm(b - a), np.linalg.norm(c - a), np.linalg.norm(c - b)) / spacing)), 1)
         i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1))
         u, v = (i[i + j <= n] / n)[:, None], (j[i + j <= n] / n)[:, None]
         points.append(a + u * (b - a) + v * (c - a))
@@ -27,7 +27,7 @@ def box_corners(half):
 def sphere_cover(points, cell):
     """(n, 4) centers and radii of spheres covering the points: one per occupied cell of a grid along their principal axes."""
     mean = points.mean(0)
-    axes = np.linalg.svd(points - mean, full_matrices=False)[2]
+    axes = np.linalg.eigh(np.cov((points - mean).T))[1].T
     local = (points - mean) @ axes.T
     low, size = local.min(0), np.ptp(local, axis=0)
     count = np.maximum(np.ceil(size / cell).astype(int), 1)

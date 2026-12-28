@@ -203,6 +203,19 @@ class VLA(Model):
             for handle in handles:
                 handle.remove()
 
+    def replay(self):
+        """A function that puts the sampler's random state back to now, so that the next predict draws the same noise again."""
+        import torch
+
+        cpu, gpu = torch.get_rng_state(), torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []
+
+        def restore():
+            torch.set_rng_state(cpu)
+            if gpu:
+                torch.cuda.set_rng_state_all(gpu)
+
+        return restore
+
     def attention(self, observation, noise=None):
         """Attention weights of one predict (`attention_maps`), with the sampler's noise fixed to `noise` when given."""
         import torch
