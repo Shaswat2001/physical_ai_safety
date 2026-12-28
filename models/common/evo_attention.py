@@ -8,6 +8,23 @@ import numpy as np
 from vla import patched
 
 class InternVLFlowAttention:
+    def zero_padding(self):
+        """The checkpoints were trained with FlashAttention, which gives padded and masked positions no attention output; the eager
+        and sdpa paths let them attend, and the action head cross-attends to every position. Match the training behaviour."""
+        language = self.model.embedder.model.language_model
+        decoder = language.model if hasattr(language, "model") else language
+        state = {}
+
+        def remember(module, args, kwargs):
+            state["valid"] = kwargs["attention_mask"].bool()[..., None]
+
+        def zero(module, args, output):
+            return (output[0] * state["valid"].to(output[0].dtype), *output[1:])
+
+        language.register_forward_pre_hook(remember, with_kwargs=True)
+        for layer in decoder.layers:
+            layer.self_attn.register_forward_hook(zero)
+
     @contextmanager
     def attending(self):
         """Capture the language model's self-attention (its kept Qwen2 layers, forced onto the eager path with output_attentions)

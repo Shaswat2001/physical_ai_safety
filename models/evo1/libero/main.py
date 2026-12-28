@@ -9,6 +9,7 @@ from evo_attention import InternVLFlowAttention
 from vla import VLA, default_device, fetch_code, libero_action
 
 class Evo1(InternVLFlowAttention, VLA):
+    execution_horizon = 14
     native_chunk = 50
     steerable = True
     spec = adapt.ModelSpec(
@@ -60,6 +61,7 @@ class Evo1(InternVLFlowAttention, VLA):
         self.model = EVO1(config).eval()
         self.model.load_state_dict(torch.load(path / "mp_rank_00_model_states.pt", map_location="cpu")["module"])
         self.model.to(self.torch_device)
+        self.zero_padding()
         self.width = width
         stats = next(iter(json.loads((path / "norm_stats.json").read_text()).values()))
         self.state_min, self.state_max = (self.padded(stats["observation.state"][key]) for key in ("min", "max"))
