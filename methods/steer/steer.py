@@ -224,6 +224,7 @@ def main():
     parser.add_argument("--margin", type=float, default=0.01, help="clearance (m) every point of a plan must keep")
     parser.add_argument("--cap", type=float, default=5.0, help="largest push added to a neuron, the search starts at 1/20 of it; depends on the model's activations: 5 for smolvla, 15 for openpi")
     parser.add_argument("--geometry", choices=["camera", "exact"], default="camera", help="scene from the depth cameras, or the simulator's obstacle boxes and table height")
+    parser.add_argument("--max-steps", type=int, help="episode limit instead of the environment's own; the SafeLIBERO paper uses 300, long 550")
     parser.add_argument("--host", default="127.0.0.1:7463")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
@@ -237,6 +238,8 @@ def main():
         if (out / f"task-{tag}" / "summary.json").exists():
             continue
         name, hook = f"{args.env}-{args.suite}-{tag}", Steer(model, clusters, out / f"task-{tag}", margin=args.margin, cap=args.cap, geometry=args.geometry)
+        if args.max_steps:
+            kwargs = {**kwargs, "max_episode_steps": args.max_steps}
         server = repro.serve(args.env, ["--address", args.host, "--name", name, "--kwargs-json", json.dumps({**kwargs, "collision_geometry": True})], out / f"{name}.log")
         try:
             result = evaluate.run(f"{args.host}/{name}", hook.policy(), episodes=args.episodes, seed=args.seed, out=out / f"task-{tag}", execution_horizon=hook.recheck, video=True, hooks=[hook])
