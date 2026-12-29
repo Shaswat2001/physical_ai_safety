@@ -112,7 +112,8 @@ class OpenPI(VLA):
     @contextmanager
     def steering(self, part="expert"):
         """Same contract as VLA.steering. A constant added to FFN activations is a constant vector added to that layer's FFN output, so
-        the sampler is compiled once with one extra row on the expert's output weights that holds it, filled in at every predict."""
+        the sampler is compiled once with one extra row on the expert's output weights that holds it, filled in at every predict. The
+        push never reaches the vision-language model, so its pass over the images and prompt is kept while the observation stays the same."""
         import flax.linen as nn
         import jax
         from flax import nnx
@@ -124,7 +125,7 @@ class OpenPI(VLA):
         graph, state = nnx.split(model)
         slot = state["PaliGemma"]["llm"]["layers"]["mlp_1"]["linear"]
         linear = slot.value  # (layers, neurons, hidden)
-        width = linear.shape[-1]
+        width, vectors = linear.shape[-1], np.asarray(linear, np.float32)  # read off the GPU once, not at every push
 
         class Pushed(lora.FeedForward):
             def setup(self):
@@ -137,15 +138,37 @@ class OpenPI(VLA):
                 out = self._dot(activations, self.w_linear[: self.hidden_dim], None)
                 return out + self.w_linear[-1].astype(out.dtype) if self.extra else out
 
-        jitted = jax.jit(lambda state, *args, **kwargs: type(model).sample_actions(nnx.merge(graph, state), *args, **kwargs))
+        def sampler(state, cache, *args, **kwargs):
+            """openpi's own sampler with the vision-language pass replaced by `cache`, when given; returns the actions and that pass. Of
+            each jitted half below, the compiler drops what its output does not need."""
+            copy, kept = nnx.merge(graph, state), [cache]
+            llm = copy.PaliGemma.llm
 
-        def sample(*args, **kwargs):
+            def through(tokens, **inputs):
+                if tokens[1] is not None:
+                    return llm(tokens, **inputs)
+                if cache is None:
+                    kept[0] = llm(tokens, **inputs)[1]
+                return None, kept[0]
+
+            copy.PaliGemma.llm = through
+            return copy.sample_actions(*args, **kwargs), kept[0]
+
+        encode = jax.jit(lambda state, *args, **kwargs: sampler(state, None, *args, **kwargs)[1])
+        denoise = jax.jit(lambda *args, **kwargs: sampler(*args, **kwargs)[0])
+        seen, cache = None, None
+
+        def sample(rng, observation, **kwargs):
+            nonlocal seen, cache
             extra = np.zeros((len(linear), 1, width), np.float32)
             for layer, (neurons, values) in push.items():
-                extra[layer, 0] = np.asarray(values, np.float32) @ np.asarray(linear[layer, np.asarray(neurons)], np.float32)
+                extra[layer, 0] = np.asarray(values, np.float32) @ vectors[layer, neurons]
             slot.value = jax.numpy.concatenate([linear, jax.numpy.asarray(extra, linear.dtype)], axis=1)
+            now = [np.asarray(leaf) for leaf in jax.tree.leaves(observation)]
             with patched((lora, "FeedForward", Pushed)):  # read while tracing, at the first call
-                return jitted(state, *args, **kwargs)
+                if seen is None or not all(map(np.array_equal, seen, now)):
+                    seen, cache = now, encode(state, rng, observation, **kwargs)
+                return denoise(state, cache, rng, observation, **kwargs)
 
         with patched((policy, "_sample_actions", sample)):
             yield push
