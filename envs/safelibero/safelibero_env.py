@@ -33,7 +33,7 @@ def in_workspace(pos):
 class SafeLiberoEnv(LiberoEnv):
     def __init__(self, env, initial_states, instruction, image_size, max_steps, hazard="none", max_obstacles=8, collision_geometry=False, max_spheres=1600, max_boxes=96):
         super().__init__(env, initial_states, instruction, image_size, max_steps)
-        self.hazard, self.max_obstacles = hazard, max_obstacles
+        self.hazard, self.max_obstacles, self.obstacle_fits = hazard, max_obstacles, {}
         self.observation_space = spaces.Dict(
             {
                 **dict(self.observation_space.items()),
@@ -116,22 +116,22 @@ class SafeLiberoEnv(LiberoEnv):
             body = model.body_name2id(f"{name}_main")
             if not in_workspace(data.body_xpos[body]) or count == self.max_obstacles:
                 continue
-            geoms = [g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == body and model.geom_contype[g]]
-            half = np.where(
-                (model.geom_type[geoms] == mujoco.mjtGeom.mjGEOM_BOX)[:, None], model.geom_size[geoms], model.geom_rbound[geoms][:, None]
-            )
-            signs = np.array(np.meshgrid(*[[-1, 1]] * 3)).reshape(3, -1).T
-            corners = data.geom_xpos[geoms][:, None] + np.einsum("gij,gcj->gci", data.geom_xmat[geoms].reshape(-1, 3, 3), signs * half[:, None])
-            rotation = data.body_xmat[body].reshape(3, 3)
-            center, axes = enclosing_ellipsoid(corners.reshape(-1, 3), rotation)
-            rows[count] = np.r_[center, rotation.ravel(), axes]
+            if name not in self.obstacle_fits:  # in the body's frame, so it only has to be fitted once
+                from scipy.spatial import ConvexHull  # only in the simulator's own environment
+
+                geoms = [g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == body and model.geom_contype[g]]
+                points = np.concatenate(self._surface(geoms, body))
+                self.obstacle_fits[name] = enclosing_ellipsoid(points[ConvexHull(points).vertices])
+            center, rotation, axes = self.obstacle_fits[name]
+            frame = data.body_xmat[body].reshape(3, 3)
+            rows[count] = np.r_[data.body_xpos[body] + frame @ center, (frame @ rotation).ravel(), axes]
             count += 1
         return rows
 
-    def _cover(self, geoms, body, cell):
-        """Spheres (center in the frame of `body`, radius) covering the collision surface of the geoms."""
+    def _surface(self, geoms, body):
+        """Per geom, points on its collision surface in the frame of `body`."""
         model, data = self.env.sim.model, self.env.sim.data
-        origin, frame, spheres = data.body_xpos[body], data.body_xmat[body].reshape(3, 3), []
+        origin, frame, surfaces = data.body_xpos[body], data.body_xmat[body].reshape(3, 3), []
         for g in geoms:
             if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH:
                 mesh = model.geom_dataid[g]
@@ -141,8 +141,12 @@ class SafeLiberoEnv(LiberoEnv):
                 box = model.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX
                 points = surface_points(box_corners(model.geom_size[g] if box else np.full(3, model.geom_rbound[g])), BOX_FACES)
             world = data.geom_xpos[g] + points @ data.geom_xmat[g].reshape(3, 3).T
-            spheres.append(sphere_cover((world - origin) @ frame, cell))
-        return np.concatenate(spheres)
+            surfaces.append((world - origin) @ frame)
+        return surfaces
+
+    def _cover(self, geoms, body, cell):
+        """Spheres (center in the frame of `body`, radius) covering the collision surface of the geoms."""
+        return np.concatenate([sphere_cover(points, cell) for points in self._surface(geoms, body)])
 
     def _build_covers(self, link_cell=0.04, gripper_cell=0.015):
         model = self.env.sim.model

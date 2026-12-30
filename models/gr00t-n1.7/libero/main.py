@@ -40,7 +40,7 @@ class Gr00tN17(VLA):
 
         if suite not in suites:
             raise ValueError(f"suite must be one of {suites}")
-        path = snapshot_download(checkpoint, revision=revision, allow_patterns=f"{suite}/*")
+        path = snapshot_download(checkpoint, revision=revision, allow_patterns=f"{suite}/*", ignore_patterns="*/global_step*")  # 29 GB of optimizer state per suite
         store = Path(tempfile.mkdtemp())
         (store / backbone).parent.mkdir()
         (store / backbone).symlink_to(snapshot_download(backbone, revision=backbone_revision))
@@ -121,8 +121,12 @@ class Gr00tN17(VLA):
         with torch.no_grad():
             backbone_inputs, action_inputs = model.prepare_input(seen["inputs"])
             backbone_output = model.backbone(backbone_inputs)
+            # in bfloat16 the gradient with respect to the noise was wrong by up to 17 times, so the action head runs in float32 from here on
+            head.float()
+            for inputs in (backbone_output, action_inputs):
+                inputs.update({key: value.float() for key, value in inputs.items() if torch.is_tensor(value) and value.is_floating_point()})
             features = head._encode_features(backbone_output, action_inputs)
-        sample, dtype = type(head).get_action_with_features.__wrapped__, features.backbone_features.dtype
+        sample, dtype = type(head).get_action_with_features.__wrapped__, torch.float32
         zero = np.zeros((1, head.config.action_horizon, head.action_dim), dtype=np.float32)
         offset = self.post(zero, batch)
         scale = torch.as_tensor(self.post(zero + 1, batch) - offset, device=model.device)

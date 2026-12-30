@@ -4,10 +4,22 @@ def box_distance(points, center, half):
     offset = np.abs(points - center) - half
     return np.linalg.norm(np.maximum(offset, 0), axis=-1) + np.minimum(offset.max(axis=-1), 0)
 
-def enclosing_ellipsoid(points, rotation):
-    local = points @ rotation
-    low, high = local.min(0), local.max(0)
-    return rotation @ ((low + high) / 2), (high - low) / 2 * np.sqrt(3)
+def enclosing_ellipsoid(points, tolerance=0.01, iterations=2000):
+    """Center, rotation and semi-axes of the smallest ellipsoid around the points (Khachiyan's algorithm), scaled to hold every one."""
+    lifted, weights = np.c_[points, np.ones(len(points))].T, np.full(len(points), 1 / len(points))
+    for _ in range(iterations):
+        spread = np.einsum("ij,ij->j", lifted, np.linalg.solve((lifted * weights) @ lifted.T, lifted))
+        worst = spread.argmax()
+        if spread[worst] <= 4 * (1 + tolerance):
+            break
+        step = (spread[worst] - 4) / (4 * (spread[worst] - 1))
+        weights *= 1 - step
+        weights[worst] += step
+    center = weights @ points
+    values, rotation = np.linalg.eigh(((points - center).T * weights) @ (points - center) * 3)
+    rotation[:, 0] *= np.linalg.det(rotation)
+    axes = np.sqrt(values)
+    return center, rotation, axes * np.linalg.norm((points - center) @ rotation / axes, axis=1).max()
 
 def surface_points(vertices, faces, spacing=0.004):
     """Vertices plus points on every triangle, no two neighbours further apart than about `spacing`."""

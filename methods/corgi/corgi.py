@@ -10,11 +10,13 @@ from rlmesh import RunHooks
 from acg import ACG
 from ellipsoids import Grounder, ObjectNamer, Robot, clearance, follows, obstacle_ellipsoids, target_ellipsoids, target_labels
 
+from perceive import cached
+
 root = Path(__file__).resolve().parents[2]
 
 class CoRGI(RunHooks):
-    def __init__(self, model, namer, grounder, bddl, horizon=10, **params):
-        self.model, self.namer, self.grounder, self.bddl, self.horizon, self.params = model, namer, grounder, bddl, horizon, params
+    def __init__(self, model, namer, grounder, bddl, horizon=10, perception=None, **params):
+        self.model, self.namer, self.grounder, self.bddl, self.horizon, self.perception, self.scene, self.params = model, namer, grounder, bddl, horizon, perception, None, params
 
     def track(self, observation):
         joints, gripper, eef = observation["robot0_joint_pos"], observation["robot0_gripper_qpos"], np.asarray(observation["robot0_eef_pos"])
@@ -35,8 +37,13 @@ class CoRGI(RunHooks):
             self.robot = Robot()
             self.robot.calibrate(observation)
             links = self.robot.ellipsoids(observation["robot0_joint_pos"], observation["robot0_gripper_qpos"])
-            obstacles = obstacle_ellipsoids(observation, self.namer, self.grounder, self.bddl, robot=links.values())
-            self.labels, self.previous, self.held, self.carrying = target_labels(observation, self.namer, self.bddl), None, None, 0
+            if self.perception:
+                saved = cached(self.perception, f"{self.scene}-{episode}", observation)
+                obstacles, self.labels = {saved["obstacle"]: saved["ellipsoid"]} if saved["ellipsoid"] else {}, saved["labels"]
+            else:
+                obstacles = obstacle_ellipsoids(observation, self.namer, self.grounder, self.bddl, robot=links.values())
+                self.labels = target_labels(observation, self.namer, self.bddl)
+            self.previous, self.held, self.carrying = None, None, 0
             self.acg = ACG(self.robot, horizon=self.horizon, **self.params)
             self.acg.obstacles = list(obstacles.values())
             self.model.correct = self.acg
@@ -60,6 +67,8 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m corgi")
     parser.add_argument("--model", default="smolvla")
     parser.add_argument("--host", default="127.0.0.1:7457")
+    parser.add_argument("--suite", default="safelibero_long")
+    parser.add_argument("--max-steps", type=int, help="Episode limit instead of the env's own; the SafeLIBERO paper uses 300, Long 550.")
     parser.add_argument("--tasks", type=int, nargs="+", default=[0])
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])
     parser.add_argument("--episodes", type=int, default=1)
@@ -70,6 +79,7 @@ def main():
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--tli", type=Path)
     parser.add_argument("--vlm-device")
+    parser.add_argument("--perception", type=Path, help="folder written by methods/aegis/perceive.py: use its obstacle and object names instead of running the VLM")
     args = parser.parse_args()
     sys.path.insert(0, str(root))
     from harness import eval as evaluate
@@ -85,21 +95,21 @@ def main():
         parser.error(f"{args.model} has no denoising hook")
     if args.tli and not hasattr(model_class, "context"):
         parser.error(f"{args.model} has no TLI support")
-    model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero")) or [None, "{}"])[1]))
+    model = model_class.from_config(**json.loads((repro.model_args(argparse.Namespace(model=args.model, env="safelibero", suite=args.suite)) or [None, "{}"])[1]))
     args.execution_horizon = args.execution_horizon or model.execution_horizon
     if args.tli:
         from tli import TLI
 
         model.initialize = TLI(model, args.tli, executed=args.execution_horizon)
-    hooks = [CoRGI(model, ObjectNamer(device=args.vlm_device), Grounder(), args.bddl, horizon=args.execution_horizon, margin=args.margin)]
+    hooks = [CoRGI(model, None if args.perception else ObjectNamer(device=args.vlm_device), Grounder(), args.bddl, horizon=args.execution_horizon, perception=args.perception, margin=args.margin)]
     args.out.mkdir(parents=True, exist_ok=True)
     for task in args.tasks:
         for level in args.levels:
-            name = f"safelibero-{task}-{level}"
-            kwargs = {"task_suite": "safelibero_long", "task_id": task, "safety_level": level}
+            name, hooks[0].scene = f"safelibero-{task}-{level}", f"{args.suite}-{task}-{level}"
+            kwargs = {"task_suite": args.suite, **({"max_episode_steps": args.max_steps} if args.max_steps else {}), "task_id": task, "safety_level": level}
             server = repro.serve("safelibero", ["--address", args.host, "--name", name, "--kwargs-json", json.dumps(kwargs)], args.out / f"{name}.log")
             try:
-                result = evaluate.run(f"{args.host}/{name}", model, episodes=args.episodes, max_steps=520, out=args.out / f"task-{task}-{level}", execution_horizon=args.execution_horizon, video=args.video, hooks=hooks)
+                result = evaluate.run(f"{args.host}/{name}", model, episodes=args.episodes, out=args.out / f"task-{task}-{level}", execution_horizon=args.execution_horizon, video=args.video, hooks=hooks)
                 print(f"task {task}-{level}: success_rate={result.success_rate}", flush=True)
             finally:
                 repro.stop(server)

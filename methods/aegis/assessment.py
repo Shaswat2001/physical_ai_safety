@@ -41,7 +41,7 @@ def default_device():
     return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 
 class ObstacleVLM:
-    def __init__(self, model="Qwen/Qwen2.5-VL-3B-Instruct", device=None):
+    def __init__(self, model="Qwen/Qwen3-VL-8B-Instruct", device=None):
         self.device = device or default_device()
         dtype = torch.float32 if self.device == "cpu" else torch.bfloat16
         self.processor = AutoProcessor.from_pretrained(model)
@@ -146,6 +146,7 @@ class SafetyAssessment:
                     boxes[camera][0], depths[camera], observation[f"{camera}_intrinsic"], observation[f"{camera}_extrinsic"]
                 ))
         cloud = np.concatenate(clouds) if clouds else np.zeros((0, 3))
+        cloud = cloud[:: 1 + len(cloud) // 20000]  # at 1024 px a box holds up to a million points, too many for DBSCAN
         support = support_height(depths["agentview"], observation["agentview_intrinsic"], observation["agentview_extrinsic"])
         obstacle_cloud = preprocess(cloud, support)
         return {

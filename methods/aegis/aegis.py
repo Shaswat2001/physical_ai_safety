@@ -8,15 +8,16 @@ from rlmesh.numpy import RemoteEnv
 
 from harness import repro
 
-from control import SafetyController, end_effector_ellipsoid
+from control import SafetyController, end_effector_axes, end_effector_ellipsoid
 from assessment import ObstacleGrounder, ObstacleVLM, SafetyAssessment
+from perceive import cached, official_objects
 
 def report(trial, observation, result, save):
     print(f"trial {trial}: {result['instruction']!r} objects={result['objects']} -> obstacle={result['obstacle']!r}")
     for camera, (box, score) in result["boxes"].items():
         print(f"  {camera}: box={box} score={score:.2f}")
     print(f"  support={result['support']:.3f} fused={len(result['cloud'])} obstacle={len(result['obstacle_cloud'])}")
-    ellipsoids = {"eef": end_effector_ellipsoid(observation["robot0_eef_pos"], observation["robot0_eef_quat"])}
+    ellipsoids = {"eef": end_effector_ellipsoid(observation["robot0_eef_pos"], observation["robot0_eef_quat"], end_effector_axes(result["instruction"]))}
     if result["ellipsoid"]:
         ellipsoids["obstacle"] = result["ellipsoid"]
     for name, (center, rotation, axes) in ellipsoids.items():
@@ -45,12 +46,12 @@ class Aegis(RunHooks):
     def transform_observation(self, observation, *, episode, step):
         if step == 0:
             self.trial = episode
-            result = self.assess(observation)
+            result = self.assess(observation, episode)
             report(self.trial, observation, result, self.save)
-            self.controller = SafetyController(result["ellipsoid"], self.rotation) if result["ellipsoid"] else None
+            self.controller = SafetyController(result["ellipsoid"], self.rotation, end_effector_axes(result["instruction"])) if result["ellipsoid"] else None
             self.lowest, self.collided, self.active = np.inf, False, 0
             if self.artifacts:
-                ellipsoids = {"eef": end_effector_ellipsoid(observation["robot0_eef_pos"], observation["robot0_eef_quat"]), **({"obstacle": result["ellipsoid"]} if result["ellipsoid"] else {})}
+                ellipsoids = {"eef": end_effector_ellipsoid(observation["robot0_eef_pos"], observation["robot0_eef_quat"], end_effector_axes(result["instruction"])), **({"obstacle": result["ellipsoid"]} if result["ellipsoid"] else {})}
                 self.artifacts.start(
                     episode, instruction=result["instruction"], objects=result["objects"], obstacle=result["obstacle"], support=result["support"], rotation=self.rotation,
                     boxes={camera: {"box": box, "score": score} for camera, (box, score) in result["boxes"].items()},
@@ -84,18 +85,24 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m aegis")
     parser.add_argument("--env", default="127.0.0.1:7447/libero")
     parser.add_argument("--trials", type=int, nargs="+", default=[0])
-    parser.add_argument("--model", default="Qwen/Qwen2.5-VL-3B-Instruct")
+    parser.add_argument("--model", default="Qwen/Qwen3-VL-8B-Instruct")
     parser.add_argument("--grounder", default="IDEA-Research/grounding-dino-tiny")
     parser.add_argument("--device")
     parser.add_argument("--save")
     parser.add_argument("--objects", nargs="+")
     parser.add_argument("--bddl", type=Path, default=Path(__file__).resolve().parents[2] / "envs/libero/.venv/lib")
     parser.add_argument("--translational", action="store_true")
+    parser.add_argument("--perception", type=Path, help="<folder of perceive.py>/<suite>-<task>-<level>: use the saved assessments of this one scenario instead of running the VLM and detector")
     parser.add_argument("--repro", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.objects is None and "safelibero" in (args.repro or []):
+        args.objects = official_objects(args.repro[args.repro.index("--suite") + 1] if "--suite" in args.repro else "safelibero_long")
+    if args.perception:
+        repro.main(args.repro, hooks=[Aegis(lambda observation, trial: cached(args.perception.parent, f"{args.perception.name}-{trial}", observation), not args.translational, args.save)])
+        return
     assess = SafetyAssessment(ObstacleVLM(args.model, args.device), ObstacleGrounder(args.grounder, args.device), args.objects, args.bddl)
     if args.repro is not None:
-        repro.main(args.repro, hooks=[Aegis(assess, not args.translational, args.save)])
+        repro.main(args.repro, hooks=[Aegis(lambda observation, trial: assess(observation), not args.translational, args.save)])
         return
     env = RemoteEnv(args.env)
     try:

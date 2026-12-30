@@ -111,6 +111,8 @@ def cells(args, spec):
 
 def run_task(tag, kwargs, args, out, hooks=()):
     name = "-".join(filter(None, [args.env, args.suite, tag]))
+    if args.max_steps:
+        kwargs = {**kwargs, "max_episode_steps": args.max_steps}
     servers = []
     try:
         servers.append(serve(args.model, ["--address", args.host, *model_args(args)], out / f"{args.model}-{tag}.log"))
@@ -140,6 +142,7 @@ def main(argv=None, hooks=()):
     parser.add_argument("--episodes", type=int, default=5)
     parser.add_argument("--execution-horizon", type=int, help="Actions run per model call; defaults to the model's official setting.")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--max-steps", type=int, help="Episode limit instead of the env's own; the SafeLIBERO paper uses 300, Long 550.")
     parser.add_argument("--suite", help="Task suite; defaults to the env's own default suite.")
     parser.add_argument("--tasks", type=int, nargs="+")
     parser.add_argument("--levels", nargs="+", choices=["I", "II"], default=["I", "II"])

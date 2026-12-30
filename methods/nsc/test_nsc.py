@@ -42,12 +42,13 @@ def test_signed_distance_between_spheres_is_the_gap():
     gaps = signed_distance(centers, spheres([0.1, 0.1]), torch.zeros(2, 3, dtype=torch.float64), spheres([0.2, 0.2]))
     np.testing.assert_allclose(gaps, [0.2, -0.1], atol=1e-6)
 
-def test_obstacle_ellipsoid_encloses_every_box_corner():
+def test_obstacle_ellipsoid_is_the_smallest_around_every_box_corner():
     rotation = np.linalg.qr(np.random.default_rng().normal(size=(3, 3)))[0]
     half, center = np.array([0.03, 0.05, 0.08]), np.array([0.1, -0.2, 0.9])
     corners = center + (np.array(np.meshgrid(*[[-1, 1]] * 3)).reshape(3, -1).T * half) @ rotation.T
-    middle, axes = enclosing_ellipsoid(corners, rotation)
-    assert (((((corners - middle) @ rotation) / axes) ** 2).sum(-1) <= 1 + 1e-9).all()
+    middle, turned, axes = enclosing_ellipsoid(corners)
+    assert (((((corners - middle) @ turned) / axes) ** 2).sum(-1) <= 1 + 1e-9).all()
+    np.testing.assert_allclose(np.sort(axes), half * np.sqrt(3), rtol=0.02)
 
 def test_barrier_predicts_the_motion_after_the_simulator_clips_actions():
     guard = barrier.Barrier([(np.array([0.5, 0.0, 0.0]), np.eye(3), np.full(3, 0.1))], bodies=(((0.0, 0.0, 0.0), (0.01, 0.01, 0.01)),))
