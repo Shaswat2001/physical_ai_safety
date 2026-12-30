@@ -182,3 +182,17 @@ class MolmoAct2(VLA):
             out = self.model.predict_action(**self.inputs(observation), enable_cuda_graph=self.guide is None and self.project is None and self.correct is None)
         actions = out.actions.float().cpu().numpy() if torch.is_tensor(out.actions) else np.asarray(out.actions)
         return actions.reshape(-1, 7).astype(np.float32)
+
+    def reads_pixels(self, module):
+        return module is self.model.model.vision_backbone.image_vit.patch_embedding
+
+    def views(self, x, side=14):
+        """(crops, patches, side * side * 3) to images. Each camera is one low-res view of the whole image, then its high-res crops (which
+        are left out unless they are the whole image too)."""
+        crops, count, _ = x.shape
+        grid = int(count**0.5)
+        images = x.view(crops, grid, grid, side, side, 3).permute(0, 5, 1, 3, 2, 4).reshape(crops, 3, grid * side, grid * side)
+        per_camera = crops // self.cameras
+        if per_camera > 2:
+            raise NotImplementedError(f"{per_camera} crops per camera")
+        return images.view(self.cameras, per_camera, *images.shape[1:]).sum(1)

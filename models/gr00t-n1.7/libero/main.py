@@ -8,6 +8,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, action_noise, eager, libero_action, patched, recorded_cross, recorded_text
 
 class Gr00tN17(VLA):
+    view = 0.95  # its processor crops the images
     execution_horizon = 8
     native_chunk = 16
     steerable = True

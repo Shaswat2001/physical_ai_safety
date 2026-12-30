@@ -104,6 +104,65 @@ def recorded_cross(kept, attn, original, state):
 
     return forward
 
+def as_images(x, cameras, merge=2):
+    """The input of an RGB convolution as (views, channels, height, width). Qwen-VL encoders read loose patches (patches, channels, time,
+    side, side), camera after camera, in blocks of merge x merge; their time axis repeats the same frame, so it is summed (for gradients)."""
+    if x.ndim == 4:
+        return x
+    count, channels, _, side, _ = x.shape
+    grid = round((count / cameras) ** 0.5)
+    if grid**2 * cameras != count:
+        raise NotImplementedError(f"{count} patches are not {cameras} square images")
+    blocks = x.sum(2).view(cameras, grid // merge, grid // merge, merge, merge, channels, side, side)
+    return blocks.permute(0, 5, 1, 3, 6, 2, 4, 7).reshape(cameras, channels, grid * side, grid * side)
+
+@contextmanager
+def gradients():
+    """Makes every torch.no_grad, inference_mode and autocast a no-op, also those vendor code applied as decorators. Autocast because
+    gradients in bfloat16 are wrong; the weights have to be float32 too (VLA.full_precision), and code that casts to torch.bfloat16
+    by name gets float32. torch.compile is off: Being-H05's compiled attention does not build in float32."""
+    from unittest import mock
+
+    import torch
+    import torch._dynamo
+
+    noop = {"__enter__": lambda self: None, "__exit__": lambda self, *exc: None}
+    with mock.patch.multiple(torch.no_grad, **noop), mock.patch.multiple(torch.inference_mode, **noop), mock.patch.multiple(torch.autocast, **noop), mock.patch.object(torch, "bfloat16", torch.float32), mock.patch.object(torch._dynamo.config, "disable", True), torch.enable_grad():
+        yield
+
+@contextmanager
+def pixel_leaves(reads_pixels, push=None, offload=False):
+    """Yields the image tensors entering the vision encoders (the inputs of the modules that `reads_pixels` picks), each made a leaf
+    that gradients can be taken for. `push(leaf, i)` returns what to add to the i-th one. `offload` keeps what the backward pass needs,
+    except the weights, in CPU memory: slower, for models whose graph does not fit on the GPU."""
+    import torch
+    from torch.nn.modules.module import register_module_forward_pre_hook
+
+    leaves, weights = [], set()
+
+    def hook(module, inputs):
+        for weight in module.parameters(recurse=False):  # only the pixels' gradient is needed; the weights' would cost memory
+            weight.requires_grad_(False)
+            weights.add(weight.untyped_storage().data_ptr())
+        if not reads_pixels(module):
+            return None
+        leaf = inputs[0].detach()
+        if push is not None:
+            leaf = leaf + push(leaf, len(leaves)).to(leaf)
+        leaves.append(leaf.requires_grad_())
+        leaf.encoder = module  # some models encode their cameras in separate calls: the views of one encoder belong together
+        return (leaf, *inputs[1:])
+
+    def pack(x):
+        return (x.device, x if x.untyped_storage().data_ptr() in weights else x.cpu())
+
+    handle = register_module_forward_pre_hook(hook)
+    try:
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda saved: saved[1].to(saved[0])) if offload else nullcontext():
+            yield leaves
+    finally:
+        handle.remove()
+
 def fetch_code(repo, revision):
 
     def inside(member, path):
@@ -153,6 +212,8 @@ def unnormalize(actions, stats):
 
 class VLA(Model):
     guide = project = correct = rectify = None
+    offload = False  # see pixel_leaves
+    cameras, view = 2, 1.0  # cameras it sees; side of the centre crop it sees of each, as a share of the image
     steerable = False
 
     def predict(self, observation):
@@ -223,6 +284,159 @@ class VLA(Model):
         with (action_noise(torch.as_tensor(noise)) if noise is not None else nullcontext()), self.attending() as kept:
             self.predict_chunk(observation)
         return self.attention_maps(kept)
+
+    def full_precision(self, depth=3):
+        """Turns the weights to float32, for good. In bfloat16 SmolVLA's saliency maps correlated only 0.53 with the float32 ones."""
+        import torch
+
+        def modules(value, depth):
+            if isinstance(value, torch.nn.Module):
+                yield value
+            elif depth and hasattr(value, "__dict__"):
+                for child in list(vars(value).values()):
+                    yield from modules(child, depth - 1)
+
+        for parent in modules(self, depth):
+            parent.float()
+            for module in parent.modules():
+                if vars(module).get("dtype") is torch.bfloat16:  # modules that cast their input to a dtype they were built with
+                    module.dtype = torch.float32
+                config = getattr(module, "config", None)
+                if getattr(config, "_attn_implementation", None) == "flash_attention_2":  # has no float32
+                    config._attn_implementation = "sdpa"
+
+    def differentiable_chunk(self, observation):
+        """The predicted chunk in action units as a tensor still connected to the pixels (inside `gradients`)."""
+        run, noise = self.denoiser(observation)
+        return run(noise)
+
+    def head_chunk(self, observation, head, post):
+        """differentiable_chunk of a model without a sampler: what `head.predict_action` returned during a predict, through `post`, which
+        turns a normalised (steps, dims) array into action units and is linear."""
+        import torch
+
+        predict, kept = head.predict_action, []
+
+        def recorded(*args, **kwargs):
+            kept.append(predict(*args, **kwargs))
+            return kept[-1]
+
+        with patched((head, "predict_action", recorded)):
+            self.predict_chunk(observation)
+        x = kept[-1][0].float()
+        zero = np.zeros(tuple(x.shape), np.float32)
+        offset = post(zero)
+        scale, offset = (torch.as_tensor(np.asarray(value, np.float32), device=x.device) for value in (post(zero + 1) - offset, offset))
+        return x * scale + offset
+
+    def reads_pixels(self, module):
+        import torch
+
+        return isinstance(module, (torch.nn.Conv2d, torch.nn.Conv3d)) and module.in_channels == 3
+
+    def views(self, x):
+        """The input of a module that reads pixels as (views, channels, height, width), cameras first."""
+        return as_images(x, self.cameras)
+
+    def planned(self, observation, push=None, seed=0):
+        """What the executed part of the chunk commands, as a differentiable tensor (x, y, z summed over its steps, mean gripper; action
+        units), with the image tensors it came from. The sampler's noise is fixed by `seed`; `push` moves the pixels (see pixel_leaves)."""
+        import torch
+
+        torch.manual_seed(seed)
+        with pixel_leaves(self.reads_pixels, push, self.offload) as leaves:
+            chunk = self.differentiable_chunk(observation)[: self.execution_horizon]
+        if not leaves:
+            raise NotImplementedError(f"{type(self).__name__}: no module read pixels")
+        return torch.cat([chunk[:, :3].sum(0), chunk[:, 6:7].mean(0)]), leaves
+
+    def plan_gradients(self, observation, spread, seed):
+        """Gradients of the four parts of the plan (see `planned`) with noise of `spread` times their value range added to the images:
+        a list over the parts of a list over the vision encoders of (views, channels, height, width) tensors on the CPU."""
+        import torch
+
+        generator, out = torch.Generator().manual_seed(seed), []
+
+        def noise(leaf, i):
+            shape = (*leaf.shape[:2], 1, *leaf.shape[3:]) if leaf.ndim == 5 else leaf.shape  # Qwen-VL repeats a frame along time
+            return spread * (leaf.max() - leaf.min()) * torch.randn(shape, generator=generator).to(leaf)
+
+        with gradients():
+            plan, leaves = self.planned(observation, noise if spread else None, seed)
+            for i in range(len(plan)):
+                encoders = {}
+                for leaf, grad in zip(leaves, torch.autograd.grad(plan[i], leaves, retain_graph=i < len(plan) - 1)):
+                    encoders.setdefault(leaf.encoder, []).append(grad.float().cpu())
+                out.append([self.views(torch.cat(grads)) for grads in encoders.values()])
+        return out
+
+    def saliency(self, observation, cells=16, samples=5, spread=0.1):
+        """One map per part of the plan, {"x", "y", "z", "gripper", "xyz"}: (cameras, cells, cells) float32 over the whole camera image, the
+        root mean square over each cell of that part's gradient with respect to the pixels. "xyz" is the length of the three position
+        gradients together. SmoothGrad: the gradients are averaged, with their signs, over `samples` noisy copies of the images, each with
+        its own sampler noise. samples=1, spread=0 is the plain gradient."""
+        import torch
+
+        total = None
+        for sample in range(samples):
+            grads = self.plan_gradients(observation, spread, sample)
+            total = grads if total is None else [[a + b for a, b in zip(*parts)] for parts in zip(total, grads)]
+        maps = {}
+        for name, encoders in zip(("x", "y", "z", "gripper"), total):
+            maps[name] = 0
+            for grad in encoders:
+                if len(grad) < self.cameras:
+                    raise RuntimeError(f"an encoder read {len(grad)} images, expected {self.cameras}")
+                maps[name] = maps[name] + self.in_cells((grad[: self.cameras] / samples).square().sum(1, keepdim=True), cells)
+        maps["xyz"] = maps["x"] + maps["y"] + maps["z"]
+        return {name: value.sqrt().numpy() for name, value in maps.items()}
+
+    def in_cells(self, views, cells):
+        """(cameras, 1, height, width) of what the model sees to the (cameras, cells, cells) means over the whole camera images."""
+        import torch
+
+        margin = round(views.shape[-1] * (1 / self.view - 1) / 2)
+        return torch.nn.functional.adaptive_avg_pool2d(torch.nn.functional.pad(views, [margin] * 4), cells)[:, 0]
+
+    def seen(self, observation):
+        """What each vision encoder read, in the layout the gradients are put in: a list of (views, channels, height, width) tensors."""
+        import torch
+
+        encoders = {}
+        with gradients(), torch.set_grad_enabled(False):
+            for leaf in self.planned(observation)[1]:
+                encoders.setdefault(leaf.encoder, []).append(leaf.float().cpu())
+        return [self.views(torch.cat(leaves)) for leaves in encoders.values()]
+
+    def layout_check(self, observation, images, cells=16):
+        """Lowest correlation, over cameras and encoders, between the brightness of the camera images and of what the encoder read, cell
+        by cell: close to 1 when maps are drawn where the model looked."""
+        import torch
+
+        scores = []
+        for views in self.seen(observation):
+            read = self.in_cells(views[: self.cameras].mean(1, keepdim=True), cells)
+            inside = self.in_cells(torch.ones_like(views[: self.cameras, :1]), cells)
+            for camera, image in enumerate(list(images)[: self.cameras]):
+                real = torch.nn.functional.adaptive_avg_pool2d(torch.tensor(np.asarray(image)).float().mean(-1)[None], cells)[0]
+                whole = inside[camera] > 0.99
+                scores.append(torch.corrcoef(torch.stack([read[camera][whole], real[whole]]))[0, 1].item())
+        return min(scores)
+
+    def gradient_check(self, observation, size=0.001):
+        """(measured, predicted) change of the planned position when the pixels are pushed along its own gradient, by `size` of their
+        spread: measured by running the model, predicted by the gradient. They differ when the model runs in low precision."""
+        import torch
+
+        with gradients():
+            plan, leaves = self.planned(observation)
+            direction = (plan[:3] / plan[:3].norm()).detach()
+            grads = torch.autograd.grad(plan[:3] @ direction, leaves)
+            scale = size * torch.cat([leaf.detach().flatten() for leaf in leaves]).std() / torch.cat([g.flatten() for g in grads]).abs().max()
+            push = [g * scale for g in grads]
+            with torch.set_grad_enabled(False):
+                up, down = (self.planned(observation, lambda leaf, i: sign * push[i])[0][:3] @ direction for sign in (1, -1))
+        return ((up - down) / 2).item(), sum((g.float() * p.float()).sum().item() for g, p in zip(grads, push))
 
     def projection(self, real, scale, dt):
         real, scale = np.asarray(real, dtype=np.float64), np.asarray(scale, dtype=np.float64)

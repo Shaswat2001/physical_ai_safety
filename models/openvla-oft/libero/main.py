@@ -9,6 +9,7 @@ from vla import VLA, default_device, libero_action, patched
 class OpenVLAOFT(VLA):
     execution_horizon = 8
     native_chunk = 8
+    view = 0.9**0.5
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, jpeg_quality=95, resample="lanczos3_aa", crop_area=0.9),
@@ -123,3 +124,6 @@ class OpenVLAOFT(VLA):
                 use_film=False,
             )
         return np.asarray(chunk, dtype=np.float32)
+
+    def differentiable_chunk(self, observation):
+        return self.head_chunk(observation, self.action_head, lambda x: self.model._unnormalize_actions(x, self.unnorm_key))

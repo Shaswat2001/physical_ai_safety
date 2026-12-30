@@ -28,7 +28,7 @@ class OpenPI(VLA):
         from openpi.training import config as configs
 
         self.policy = policy_config.create_trained_policy(configs.get_config(config), checkpoint)
-        self.samplers = {}
+        self.samplers, self.source = {}, (checkpoint, config)
         print(f"openpi: loaded {checkpoint}")
 
     @contextmanager
@@ -282,3 +282,83 @@ class OpenPI(VLA):
             self.samplers[key] = nnx_utils.module_jit(policy._model.sample_actions)
         with self.guiding((jax.lax, "while_loop", guided_loop), (policy, "_sample_actions", self.samplers[key])):
             return policy.infer(observation)["actions"]
+
+    def full_precision(self):
+        """Reloads the weights in float32 (openpi restores and runs them in bfloat16)."""
+        import dataclasses
+
+        import jax.numpy as jnp
+        from openpi.models import model as _model
+        from openpi.shared import download
+        from openpi.training import config as configs
+
+        checkpoint, config = self.source
+        self.policy._model = None  # the bfloat16 weights have to leave the GPU first
+        params = _model.restore_params(download.maybe_download(checkpoint) / "params", dtype=jnp.float32)
+        self.policy._model = dataclasses.replace(configs.get_config(config).model, dtype="float32").load(params)
+        self.samplers = {}
+
+    def plan(self, observation, push=None, seed=0):
+        """`planned` in JAX, compiled once: (the four parts, their gradients with respect to the images as (4, batch, height, width, channels)
+        per camera, the images). `push(images)` returns what to add to them."""
+        import dataclasses
+
+        import jax
+        import jax.numpy as jnp
+        from flax import nnx
+        from openpi.models import model as _model
+
+        policy = self.policy
+        inputs = jax.tree.map(lambda x: jnp.asarray(x)[None], policy._input_transform(jax.tree.map(lambda x: x, observation)))
+        inputs = _model.Observation.from_dict(inputs)
+        images = {key: image + push(inputs.images)[key] for key, image in inputs.images.items()} if push else inputs.images
+        zero = np.zeros((policy._model.action_horizon, policy._model.action_dim), np.float32)
+        post = lambda x: policy._output_transform({"state": np.asarray(observation["observation/state"]), "actions": x})["actions"]
+        offset = post(zero)
+        scale = post(zero + 1) - offset
+        steps = policy._sample_kwargs.get("num_steps", inspect.signature(policy._model.sample_actions).parameters["num_steps"].default)
+
+        def unrolled(cond, body, carry):  # reverse mode cannot go through a while loop
+            for _ in range(steps):
+                carry = body(carry)
+            return carry
+
+        def forward(state, inputs, images, noise, scale, offset):
+            model = nnx.merge(self.samplers["graph"], state)
+            x = model.sample_actions(jax.random.key(0), dataclasses.replace(inputs, images=images), noise=noise, num_steps=steps)[0]
+            chunk = (x[:, : scale.shape[-1]] * scale + offset)[: self.execution_horizon]
+            return jnp.concatenate([chunk[:, :3].sum(0), chunk[:, 6:7].mean(0)])
+
+        def backward(state, inputs, images, *args):
+            plan, pull = jax.vjp(lambda images: forward(state, inputs, images, *args), images)
+            return plan, jax.lax.map(lambda part: pull(part)[0], jnp.eye(len(plan)))
+
+        if "plan" not in self.samplers:
+            self.samplers["graph"], self.samplers["state"] = nnx.split(policy._model)
+            self.samplers["plan"] = jax.jit(backward)
+        noise = jax.random.normal(jax.random.key(seed), (1, *zero.shape))
+        with patched((jax.lax, "while_loop", unrolled)):  # read while tracing, at the first call
+            plan, grads = self.samplers["plan"](self.samplers["state"], inputs, images, noise, jnp.asarray(scale), jnp.asarray(offset))
+        return np.asarray(plan), grads, images
+
+    def plan_gradients(self, observation, spread, seed):
+        import torch
+
+        rng = np.random.default_rng(seed)
+        noise = lambda images: {key: spread * float(image.max() - image.min()) * rng.standard_normal(image.shape, np.float32) for key, image in images.items()}
+        _, grads, _ = self.plan(observation, noise if spread else None, seed)
+        views = torch.as_tensor(np.concatenate([np.asarray(grad) for grad in grads.values()], 1)).permute(0, 1, 4, 2, 3)
+        return [[part] for part in views]
+
+    def seen(self, observation):
+        import torch
+
+        return [torch.as_tensor(np.concatenate([np.asarray(image) for image in self.plan(observation)[2].values()])).permute(0, 3, 1, 2)]
+
+    def gradient_check(self, observation, size=0.001):
+        plan, grads, images = self.plan(observation)
+        direction = np.append(plan[:3] / np.linalg.norm(plan[:3]), 0)
+        along = {key: np.tensordot(direction, np.asarray(grad), 1) for key, grad in grads.items()}
+        scale = size * np.std([np.asarray(image) for image in images.values()]) / max(np.abs(g).max() for g in along.values())
+        up, down = (self.plan(observation, lambda images: {key: sign * scale * g for key, g in along.items()})[0] @ direction for sign in (1, -1))
+        return float(up - down) / 2, float(sum((scale * g**2).sum() for g in along.values()))

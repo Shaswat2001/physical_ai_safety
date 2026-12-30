@@ -76,3 +76,6 @@ class StarVLA(VLA):
     def actions(self, example, **options):
         output = self.model.predict_action(examples=[example], **options)
         return self.norm.unapply_actions(np.asarray(output["normalized_actions"])[0]).astype(np.float32)
+
+    def differentiable_chunk(self, observation):
+        return self.head_chunk(observation, self.model.action_model, self.norm.unapply_actions)

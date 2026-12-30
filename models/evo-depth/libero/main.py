@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import rlmesh.adapters as adapt
 from evo_attention import InternVLFlowAttention
-from vla import VLA, default_device, fetch_code, libero_action
+from vla import VLA, default_device, fetch_code, libero_action, patched
 
 class EvoDepth(InternVLFlowAttention, VLA):
     native_chunk = 50
@@ -95,6 +95,12 @@ class EvoDepth(InternVLFlowAttention, VLA):
         low, high = self.state_min[: len(state)], self.state_max[: len(state)]
         state = self.padded(np.clip(2 * (state - low) / (high - low + 1e-8) - 1, -1, 1))
         return images, state
+
+    def differentiable_chunk(self, observation):
+        # the depth encoder is checkpointed: its second pass would run after pixel_leaves is closed and read other pixels
+        code = sys.modules[type(self.model.embedder).__module__]
+        with patched((code, "checkpoint", lambda function, *args, **kwargs: function(*args))):
+            return super().differentiable_chunk(observation)
 
     def denoiser(self, observation):
         import torch

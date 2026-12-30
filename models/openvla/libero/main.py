@@ -5,6 +5,7 @@ import rlmesh.adapters as adapt
 from vla import VLA, default_device, libero_action, patched
 
 class OpenVLA(VLA):
+    cameras, view = 1, 0.9**0.5
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(adapt.IMAGE_PRIMARY, size=224, jpeg_quality=95, resample="lanczos3_aa", crop_area=0.9),
@@ -81,3 +82,21 @@ class OpenVLA(VLA):
         with torch.inference_mode():
             action = self.model.predict_action(**inputs, unnorm_key=self.suite, do_sample=False)
         return np.asarray(action, dtype=np.float32)
+
+    def differentiable_chunk(self, observation):
+        """The action is a choice between bins, which has no gradient: this is its expected value under the model's bin probabilities,
+        each action dimension given the ones already chosen."""
+        import torch
+
+        head, kept = self.model.language_model.lm_head, []
+        handle = head.register_forward_hook(lambda module, inputs, logits: kept.append(logits[0, -1]))
+        try:
+            self.predict(observation)
+        finally:
+            handle.remove()
+        stats = self.model.get_action_stats(self.suite)
+        centers, low, high = (torch.as_tensor(np.asarray(v, np.float32), device=kept[0].device) for v in (self.model.bin_centers, stats["q01"], stats["q99"]))
+        tokens = self.model.vocab_size - 1 - torch.arange(len(centers), device=kept[0].device)  # bin i is token vocab_size - 1 - i
+        normalized = torch.stack([logits[tokens].float().softmax(-1) @ centers for logits in kept[: len(low)]])
+        mask = torch.as_tensor(np.asarray(stats.get("mask", np.ones(len(low), bool))), device=low.device)
+        return torch.where(mask, (normalized + 1) / 2 * (high - low) + low, normalized)[None]
