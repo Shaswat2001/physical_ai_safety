@@ -65,6 +65,7 @@ def test_gradients_run_in_full_precision():
     model.full_precision()
     with gradients(), torch.autocast("cpu", dtype=torch.bfloat16):
         assert model.encoder(torch.rand(1, 3, 64, 64).to(torch.bfloat16)).dtype == torch.float32
+        assert not torch.backends.cudnn.allow_tf32 and not torch.backends.cuda.matmul.allow_tf32
 
 def test_maps_of_a_centre_crop_are_placed_in_the_whole_image():
     class Cropped(Fake):
@@ -89,8 +90,21 @@ def test_an_episode_gets_its_own_folder_with_maps_videos_and_chart(tmp_path):
     assert {str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.*")} == videos | {"strength.png"}
 
 def test_gradient_check_agrees_on_a_linear_model():
-    measured, predicted = Fake().gradient_check(torch.rand(2, 3, 64, 64))
-    assert predicted > 0 and measured == pytest.approx(predicted, rel=1e-2)
+    measured, predicted, size = Fake().gradient_check(torch.rand(2, 3, 64, 64))
+    assert predicted > 0 and measured == pytest.approx(predicted, rel=1e-2) and size == 1e-3
+
+@pytest.mark.parametrize("extra, agrees", ((0, True), (1, False)))  # the true gradient, or twice it
+def test_gradient_check_shrinks_the_push_for_a_sharply_bending_model(extra, agrees):
+    class Bent(Fake):
+        def denoiser(self, observation):
+            f = self.encode(observation)[0, 2, 2]
+            x = torch.sin(150 * (f + extra * (f - f.detach())))
+            return lambda noise: torch.cat([x[None], torch.zeros(6)]).expand(8, 7), None
+
+    model = Bent()
+    model.encoder.double()
+    measured, predicted, size = model.gradient_check(torch.rand(2, 3, 64, 64, dtype=torch.double, generator=torch.Generator().manual_seed(0)))
+    assert size < 1e-3 and (abs(measured - predicted) <= 0.1 * predicted) == agrees
 
 def test_qwen_patches_are_put_back_in_place():
     processing = pytest.importorskip("transformers.models.qwen2_vl.image_processing_qwen2_vl")

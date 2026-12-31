@@ -120,14 +120,15 @@ def as_images(x, cameras, merge=2):
 def gradients():
     """Makes every torch.no_grad, inference_mode and autocast a no-op, also those vendor code applied as decorators. Autocast because
     gradients in bfloat16 are wrong; the weights have to be float32 too (VLA.full_precision), and code that casts to torch.bfloat16
-    by name gets float32. torch.compile is off: Being-H05's compiled attention does not build in float32."""
+    by name gets float32. TF32, on by default for convolutions, computes float32 with about 3 digits: off too. torch.compile is off:
+    Being-H05's compiled attention does not build in float32."""
     from unittest import mock
 
     import torch
     import torch._dynamo
 
     noop = {"__enter__": lambda self: None, "__exit__": lambda self, *exc: None}
-    with mock.patch.multiple(torch.no_grad, **noop), mock.patch.multiple(torch.inference_mode, **noop), mock.patch.multiple(torch.autocast, **noop), mock.patch.object(torch, "bfloat16", torch.float32), mock.patch.object(torch._dynamo.config, "disable", True), torch.enable_grad():
+    with mock.patch.multiple(torch.no_grad, **noop), mock.patch.multiple(torch.inference_mode, **noop), mock.patch.multiple(torch.autocast, **noop), mock.patch.object(torch, "bfloat16", torch.float32), mock.patch.object(torch._dynamo.config, "disable", True), patched((torch.backends.cudnn, "allow_tf32", False), (torch.backends.cuda.matmul, "allow_tf32", False)), torch.enable_grad():
         yield
 
 @contextmanager
@@ -423,20 +424,25 @@ class VLA(Model):
                 scores.append(torch.corrcoef(torch.stack([read[camera][whole], real[whole]]))[0, 1].item())
         return min(scores)
 
-    def gradient_check(self, observation, size=0.001):
-        """(measured, predicted) change of the planned position when the pixels are pushed along its own gradient, by `size` of their
-        spread: measured by running the model, predicted by the gradient. They differ when the model runs in low precision."""
+    def gradient_check(self, observation, tolerance=0.1, sizes=(1e-3, 3e-4, 1e-4, 3e-5, 1e-5)):
+        """(measured, predicted, size): change of the planned position when the pixels are pushed along its own gradient, by `size` of
+        their spread: measured by running the model, predicted by the gradient. The first size where they agree within `tolerance`, else
+        the last. A sharply bending model (GR00T) only agrees at small sizes; one in low precision at none."""
         import torch
 
         with gradients():
             plan, leaves = self.planned(observation)
             direction = (plan[:3] / plan[:3].norm()).detach()
             grads = torch.autograd.grad(plan[:3] @ direction, leaves)
-            scale = size * torch.cat([leaf.detach().flatten() for leaf in leaves]).std() / torch.cat([g.flatten() for g in grads]).abs().max()
-            push = [g * scale for g in grads]
+            unit = torch.cat([leaf.detach().flatten() for leaf in leaves]).std() / torch.cat([g.flatten() for g in grads]).abs().max()
+            slope = sum((g.float().square() * unit).sum().item() for g in grads)
             with torch.set_grad_enabled(False):
-                up, down = (self.planned(observation, lambda leaf, i: sign * push[i])[0][:3] @ direction for sign in (1, -1))
-        return ((up - down) / 2).item(), sum((g.float() * p.float()).sum().item() for g, p in zip(grads, push))
+                for size in sizes:
+                    up, down = (self.planned(observation, lambda leaf, i: sign * size * unit * grads[i])[0][:3] @ direction for sign in (1, -1))
+                    measured, predicted = ((up - down) / 2).item(), size * slope
+                    if abs(measured - predicted) <= tolerance * predicted:
+                        break
+        return measured, predicted, size
 
     def projection(self, real, scale, dt):
         real, scale = np.asarray(real, dtype=np.float64), np.asarray(scale, dtype=np.float64)

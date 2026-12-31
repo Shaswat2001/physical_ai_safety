@@ -337,7 +337,7 @@ class OpenPI(VLA):
             self.samplers["graph"], self.samplers["state"] = nnx.split(policy._model)
             self.samplers["plan"] = jax.jit(backward)
         noise = jax.random.normal(jax.random.key(seed), (1, *zero.shape))
-        with patched((jax.lax, "while_loop", unrolled)):  # read while tracing, at the first call
+        with patched((jax.lax, "while_loop", unrolled)), jax.default_matmul_precision("float32"):  # not TF32; both read while tracing, at the first call
             plan, grads = self.samplers["plan"](self.samplers["state"], inputs, images, noise, jnp.asarray(scale), jnp.asarray(offset))
         return np.asarray(plan), grads, images
 
@@ -355,10 +355,15 @@ class OpenPI(VLA):
 
         return [torch.as_tensor(np.concatenate([np.asarray(image) for image in self.plan(observation)[2].values()])).permute(0, 3, 1, 2)]
 
-    def gradient_check(self, observation, size=0.001):
+    def gradient_check(self, observation, tolerance=0.1, sizes=(1e-3, 3e-4, 1e-4, 3e-5, 1e-5)):
         plan, grads, images = self.plan(observation)
         direction = np.append(plan[:3] / np.linalg.norm(plan[:3]), 0)
         along = {key: np.tensordot(direction, np.asarray(grad), 1) for key, grad in grads.items()}
-        scale = size * np.std([np.asarray(image) for image in images.values()]) / max(np.abs(g).max() for g in along.values())
-        up, down = (self.plan(observation, lambda images: {key: sign * scale * g for key, g in along.items()})[0] @ direction for sign in (1, -1))
-        return float(up - down) / 2, float(sum((scale * g**2).sum() for g in along.values()))
+        unit = np.std([np.asarray(image) for image in images.values()]) / max(np.abs(g).max() for g in along.values())
+        slope = float(sum((unit * g**2).sum() for g in along.values()))
+        for size in sizes:
+            up, down = (self.plan(observation, lambda images: {key: sign * size * unit * g for key, g in along.items()})[0] @ direction for sign in (1, -1))
+            measured, predicted = float(up - down) / 2, size * slope
+            if abs(measured - predicted) <= tolerance * predicted:
+                break
+        return measured, predicted, size

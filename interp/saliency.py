@@ -81,7 +81,7 @@ def episode(model, source, trial, folder, every, calls=None, tolerance=0.1, simi
             if calls and len(steps) == calls:
                 break
             if not steps:
-                measured, predicted = model.gradient_check(observation)
+                measured, predicted, size = model.gradient_check(observation, tolerance)
                 if abs(measured - predicted) > tolerance * abs(predicted):
                     raise RuntimeError(f"wrong gradient: pushing the pixels moves the plan by {measured:.5f}, the gradient says {predicted:.5f}")
                 layout = model.layout_check(observation, images.values())
@@ -97,7 +97,7 @@ def episode(model, source, trial, folder, every, calls=None, tolerance=0.1, simi
     folder.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(folder / "maps.npz", step=steps, **maps)
     render(folder, maps, steps, video, every)
-    info = {"every": every, **settings, "check": {"measured": measured, "predicted": predicted, "layout": layout}, "calls": len(steps), "seconds_per_call": round(float(np.median(seconds)), 2)}
+    info = {"every": every, **settings, "check": {"measured": measured, "predicted": predicted, "size": size, "layout": layout}, "calls": len(steps), "seconds_per_call": round(float(np.median(seconds)), 2)}
     (folder / "info.json").write_text(json.dumps(info, indent=1) + "\n")
     return info
 
